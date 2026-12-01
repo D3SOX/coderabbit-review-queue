@@ -1304,6 +1304,19 @@ defer_recent_review_request 2524 head Title
                 self.assertEqual(self.rows('state=$(cat); active_review_rows "$state"', [pr], request),
                                  expected)
 
+    def test_summary_of_a_running_review_shows_the_head_in_review(self):
+        # OpenTubeX#3827: while a review runs, the summary already names the
+        # range it reviews. The PR was then neither queued, active nor finished.
+        pr = self.pr(1)
+        pr['comments']['nodes'] = [{
+            'author': {'login': 'coderabbitai'}, 'updatedAt': '2026-12-01T15:02:03Z',
+            'body': ('> Currently processing new changes in this PR. This may take a few minutes, '
+                     'please wait...\nReviewing files that changed from the base of the PR '
+                     'and between 405d49ae5f and head.\n')}]
+        self.assertEqual(self.rows('stale_rows', [pr]), [])
+        self.assertEqual(self.rows('reviewed_rows', [pr]), [])
+        self.assertEqual(self.rows('state=$(cat); active_review_rows "$state"', [pr]), [1])
+
     def test_waiting_for_other_bots_holds_prs_until_they_are_done(self):
         now = datetime.now(timezone.utc)
 

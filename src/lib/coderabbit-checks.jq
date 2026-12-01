@@ -70,5 +70,7 @@ def head_reviewed:
       # also link the head.
       and (.body | test("(No actionable comments were generated in the recent review|Reviewing files that changed from the base of the PR)"))
       and (.body | test("between [0-9a-f]+ and " + $pr.headRefOid))
+      # While a review runs, the summary already names the range it reviews.
+      and (.body | contains("Currently processing new changes in this PR") | not)
       and ((.body | rate_limit_reply) | not)
     );

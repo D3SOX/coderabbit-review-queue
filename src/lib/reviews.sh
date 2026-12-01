@@ -468,6 +468,8 @@ wait_for_review_completion() {
               (
                 (.body | contains("No actionable comments were generated in the recent review"))
                 and (.body | test("between [0-9a-f]+ and " + $head))
+                # A running review already names its range in the summary.
+                and (.body | contains("Currently processing new changes in this PR") | not)
               )
               or (.body | contains("No files to review."))
             )
