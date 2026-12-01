@@ -500,6 +500,7 @@ without_final_skips() {
 stale_rows() {
   eligible_state | without_final_skips | jq -r -L "$script_dir/lib" '
     include "coderabbit-limits";
+    include "coderabbit-checks";
     def latest_rate_limit:
       [
         .comments.nodes[]?
@@ -515,21 +516,7 @@ stale_rows() {
 
     .data.repository.pullRequests.nodes
     | map(
-        . as $pr
-        | select(
-            any(
-              .reviews.nodes[]?;
-              (.author.login // "") == "coderabbitai"
-              and (.commit.oid // "") == $pr.headRefOid
-              # Empty-body reviews are resolve/reply events, not a head review,
-              # except an approval: `@coderabbitai approve` marks the head done.
-              and (
-                (.state // "") == "APPROVED"
-                or ((.body // "") | gsub("^\\s+|\\s+$"; "") | length) > 0
-              )
-            )
-            | not
-          )
+        select(head_reviewed | not)
         | select(
             any(
               .comments.nodes[]?;
@@ -555,29 +542,6 @@ stale_rows() {
                   | test("review (in progress|processing)"; "i")
                 )
               )
-            )
-            | not
-          )
-        | select(
-            any(
-              .commits.nodes[0].commit.statusCheckRollup.contexts.nodes[]?;
-              (.context // "") == "CodeRabbit"
-              and (.creator.login // "") == "coderabbitai"
-              and (.state // "") == "SUCCESS"
-              and (.description // "") == "Review completed"
-            )
-            | not
-          )
-        | select(
-            any(
-              .comments.nodes[]?;
-              (.author.login // "") == "coderabbitai"
-              # The summary names the range its last review covered. That range
-              # must end at the head; a skip notice elsewhere in the comment can
-              # also link the head.
-              and (.body | test("(No actionable comments were generated in the recent review|Reviewing files that changed from the base of the PR)"))
-              and (.body | test("between [0-9a-f]+ and " + $pr.headRefOid))
-              and ((.body | rate_limit_reply) | not)
             )
             | not
           )
@@ -793,21 +757,11 @@ eligible_rows() {
 
 # Pass "own" to skip fork PRs, whose branch names can collide with local tasks.
 reviewed_rows() {
-  eligible_state | jq -r --arg scope "${1:-all}" '
+  eligible_state | jq -r -L "$script_dir/lib" --arg scope "${1:-all}" '
+    include "coderabbit-checks";
     .data.repository.pullRequests.nodes[]
     | select($scope != "own" or (.isCrossRepository | not))
-    | . as $pr
-    | select(
-        any(
-          .reviews.nodes[]?;
-          (.author.login // "") == "coderabbitai"
-          and (.commit.oid // "") == $pr.headRefOid
-          and (
-            (.state // "") == "APPROVED"
-            or ((.body // "") | gsub("^\\s+|\\s+$"; "") | length) > 0
-          )
-        )
-      )
+    | select(head_reviewed)
     | [.number, .headRefName, .headRefOid, .title]
     | @tsv
   '
@@ -878,6 +832,7 @@ active_review_rows() {
   done < <(
     jq -r -L "$script_dir/lib" '
       include "coderabbit-limits";
+      include "coderabbit-checks";
       def is_rate_limited:
         any(
           .commits.nodes[0].commit.statusCheckRollup.contexts.nodes[]?;
@@ -911,28 +866,8 @@ active_review_rows() {
           )
         );
 
-      def is_review_complete:
-        . as $item
-        |
-        any(
-          .reviews.nodes[]?;
-          (.author.login // "") == "coderabbitai"
-          and (.commit.oid // "") == $item.headRefOid
-          and (
-            (.state // "") == "APPROVED"
-            or ((.body // "") | gsub("^\\s+|\\s+$"; "") | length) > 0
-          )
-        )
-        or any(
-          .commits.nodes[0].commit.statusCheckRollup.contexts.nodes[]?;
-          (.context // "") == "CodeRabbit"
-          and (.creator.login // "") == "coderabbitai"
-          and (.state // "") == "SUCCESS"
-          and (.description // "") == "Review completed"
-        );
-
       .data.repository.pullRequests.nodes[]
-      | select(is_reviewing and (is_rate_limited | not) and (is_review_complete | not))
+      | select(is_reviewing and (is_rate_limited | not) and (head_reviewed | not))
       | [.number, .title, .headRefOid]
       | @tsv
     ' <<<"$state"
@@ -946,6 +881,7 @@ active_review_rows() {
     title=$(
       jq -r -L "$script_dir/lib" --argjson pr "$pr" --arg head "$head_sha" '
         include "coderabbit-limits";
+        include "coderabbit-checks";
         def is_rate_limited:
           any(
             .commits.nodes[0].commit.statusCheckRollup.contexts.nodes[]?;
@@ -958,25 +894,7 @@ active_review_rows() {
         .data.repository.pullRequests.nodes[]
         | select(.number == ($pr | tonumber) and .headRefOid == $head)
         | select(is_rate_limited | not)
-        | select(
-            any(
-              .reviews.nodes[]?;
-              (.author.login // "") == "coderabbitai"
-              and (.commit.oid // "") == $head
-              and ((.body // "") | gsub("^\\s+|\\s+$"; "") | length) > 0
-            )
-            | not
-          )
-        | select(
-            any(
-              .commits.nodes[0].commit.statusCheckRollup.contexts.nodes[]?;
-              (.context // "") == "CodeRabbit"
-              and (.creator.login // "") == "coderabbitai"
-              and (.state // "") == "SUCCESS"
-              and (.description // "") == "Review completed"
-            )
-            | not
-          )
+        | select(head_reviewed | not)
         | .title
       ' <<<"$state"
     )

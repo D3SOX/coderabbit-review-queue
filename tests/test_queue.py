@@ -1280,20 +1280,29 @@ defer_recent_review_request 2524 head Title
         summary = ('<!-- walkthrough_start -->\nReviewing files that changed from the base of the PR '
                    'and between 42e736211f and {}.\n')
         cases = [
-            ('approved head', [review('APPROVED', 'head')], [], []),
-            ('approval of an older head', [review('APPROVED', 'old')], [], [1]),
-            ('dismissed approval', [review('DISMISSED', 'head')], [], [1]),
-            ('empty comment review', [review('COMMENTED', 'head')], [], [1]),
-            ('summary reviewed the head', [], [summary.format('head')], []),
-            ('summary reviewed an older head', [], [summary.format('old')], [1]),
+            ('approved head', [review('APPROVED', 'head')], [], '', []),
+            ('approval of an older head', [review('APPROVED', 'old')], [], '', [1]),
+            ('dismissed approval', [review('DISMISSED', 'head')], [], '', [1]),
+            ('empty comment review', [review('COMMENTED', 'head')], [], '', [1]),
+            ('summary reviewed the head', [], [summary.format('head')], '', []),
+            ('summary reviewed an older head', [], [summary.format('old')], '', [1]),
+            ('completed status', [], [], 'Review completed', []),
         ]
-        for name, reviews, comments, expected in cases:
+        for name, reviews, comments, description, expected in cases:
             with self.subTest(name):
-                pr = self.pr(1)
+                pr = self.pr(1, description=description)
                 pr['reviews']['nodes'] = reviews
                 pr['comments']['nodes'] = [{'author': {'login': 'coderabbitai'}, 'body': body,
                                             'updatedAt': '2026-11-13T16:00:00Z'} for body in comments]
                 self.assertEqual(self.rows('stale_rows', [pr]), expected)
+                # A head that leaves the queue is finished, so its unresolved
+                # feedback is listed and delegated (OpenTubeX#3799: a review
+                # without new findings left only the summary on the head).
+                self.assertEqual(self.rows('reviewed_rows', [pr]), [] if expected else [1])
+                # A recent request shows a head as in review only until it is reviewed.
+                request = 'printf "1\\thead\\t%s\\n" "$(date +%s)" >"$review_requests_file"'
+                self.assertEqual(self.rows('state=$(cat); active_review_rows "$state"', [pr], request),
+                                 expected)
 
     def test_waiting_for_other_bots_holds_prs_until_they_are_done(self):
         now = datetime.now(timezone.utc)

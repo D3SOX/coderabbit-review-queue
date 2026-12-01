@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
+include "coderabbit-limits";
+
 # A skip that another request for the same head cannot change. A new head
 # can be queued again.
 def final_skip_pattern:
@@ -36,3 +38,37 @@ def coderabbit_check_context:
         )
       }
   else . end;
+
+# CodeRabbit finished reviewing the PR's head. A review without new findings
+# leaves no review on the head, only a completed status or a summary whose last
+# reviewed range ends at it. Run on eligible_state's converted check contexts.
+def head_reviewed:
+  . as $pr
+  | any(
+      .reviews.nodes[]?;
+      (.author.login // "") == "coderabbitai"
+      and (.commit.oid // "") == $pr.headRefOid
+      # Empty-body reviews are resolve/reply events, not a head review,
+      # except an approval: `@coderabbitai approve` marks the head done.
+      and (
+        (.state // "") == "APPROVED"
+        or ((.body // "") | gsub("^\\s+|\\s+$"; "") | length) > 0
+      )
+    )
+    or any(
+      .commits.nodes[0].commit.statusCheckRollup.contexts.nodes[]?;
+      (.context // "") == "CodeRabbit"
+      and (.creator.login // "") == "coderabbitai"
+      and (.state // "") == "SUCCESS"
+      and (.description // "") == "Review completed"
+    )
+    or any(
+      .comments.nodes[]?;
+      (.author.login // "") == "coderabbitai"
+      # The summary names the range its last review covered. That range
+      # must end at the head; a skip notice elsewhere in the comment can
+      # also link the head.
+      and (.body | test("(No actionable comments were generated in the recent review|Reviewing files that changed from the base of the PR)"))
+      and (.body | test("between [0-9a-f]+ and " + $pr.headRefOid))
+      and ((.body | rate_limit_reply) | not)
+    );
