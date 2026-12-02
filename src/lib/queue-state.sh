@@ -140,7 +140,7 @@ snapshot() {
 }
 
 # Every per-repository file name after "$repo_key-"; see configure_repo.
-repo_state_suffixes='agent-host|approval-actions\.lock|archive-after-merge|archived-heads\.tsv|auto-delegate|auto-merge|check-quota-now|delegated-prs\.txt|delegation-prompt-mode|delegation-prompt-template|delete-branch|excluded-authors|excluded-branches|excluded-titles|ignore-drafts|merge-admin|merge-after-approval|merge-after-delegation|merge-method|monitor-host|monitor\.log|monitor-state\.tsv|monitor-wanted|new-items-at-top|notifications|notify-sound|notify-sound-path|notify-sound-volume|order\.txt|other-review-threads\.tsv|pending-archives\.tsv|quota-expiry\.txt|requeued-heads\.tsv|requeued-items-at-top|resolve-merge-conflicts|review-completion\.tsv|review-history\.tsv|review-requests\.tsv|routed-threads\.txt|routing-failure-[0-9]+|skipped-heads\.tsv|snapshot\.json|snapshot\.lock|status\.txt|steer-running-agents|stop-when-empty|wait-for-other-bots'
+repo_state_suffixes='agent-host|approval-actions\.lock|archive-after-merge|archived-heads\.tsv|auto-delegate|auto-merge|check-quota-now|codex-off\.txt|delegated-prs\.txt|delegation-prompt-mode|delegation-prompt-template|delete-branch|excluded-authors|excluded-branches|excluded-titles|ignore-drafts|merge-admin|merge-after-approval|merge-after-delegation|merge-method|monitor-host|monitor\.log|monitor-state\.tsv|monitor-wanted|new-items-at-top|notifications|notify-sound|notify-sound-path|notify-sound-volume|order\.txt|other-review-threads\.tsv|pending-archives\.tsv|quota-expiry\.txt|requeued-heads\.tsv|requeued-items-at-top|resolve-merge-conflicts|review-completion\.tsv|review-history\.tsv|review-requests\.tsv|routed-threads\.txt|routing-failure-[0-9]+|skipped-heads\.tsv|snapshot\.json|snapshot\.lock|status\.txt|steer-running-agents|stop-when-empty|wait-for-other-bots'
 
 configure_repo() {
   local selected=$1
@@ -186,6 +186,7 @@ configure_repo() {
   ignore_drafts_file="$state_root/$repo_key-ignore-drafts"
   wait_for_other_bots_file="$state_root/$repo_key-wait-for-other-bots"
   other_review_threads_file="$state_root/$repo_key-other-review-threads.tsv"
+  codex_off_file="$state_root/$repo_key-codex-off.txt"
   skipped_heads_file="$state_root/$repo_key-skipped-heads.tsv"
   excluded_branches_file="$state_root/$repo_key-excluded-branches"
   excluded_authors_file="$state_root/$repo_key-excluded-authors"
@@ -284,11 +285,59 @@ wait_for_other_bots_enabled() {
   [[ -f $wait_for_other_bots_file && $(head -n 1 "$wait_for_other_bots_file") == 1 ]]
 }
 
+codex_review_state_jq='
+  def codex_review_state:
+    [.comments.nodes[]?
+      | select((.author.login // "") == "chatgpt-codex-connector")
+      | .updatedAt as $updated
+      | .body
+      | capture("codex-review-state:v1 (?<state>\\{.*?\\}) -->")?.state
+      | fromjson? | .code_review // empty
+      | .updated = $updated] | last;
+'
+
+# Prints when Codex last acted if it stopped reviewing this repository, or
+# nothing. GitHub does not show whether Codex reviews are turned on, so Codex
+# counts as off once a PR it reviewed gets a head that it ignores for 15
+# minutes while it does nothing else here. codex-off.txt keeps that after the
+# PR closes, until Codex comments or reacts again.
+codex_off_since() {
+  local state=$1 off_since='' result
+  [[ ! -f $codex_off_file ]] || off_since=$(<"$codex_off_file")
+  result=$(jq -r --argjson now "$(date -u +%s)" --arg off_since "$off_since" \
+    "$codex_review_state_jq"'
+    [.data.repository.pullRequests.nodes[]] as $prs
+    | ([$prs[]
+        | (.comments.nodes[]? | select((.author.login // "") == "chatgpt-codex-connector") | .updatedAt),
+          (.reactions.nodes[]? | select((.user.login // "") | startswith("chatgpt-codex-connector"))
+            | .createdAt)]
+       | max // "") as $activity
+    | if $off_since != "" and $activity <= $off_since then $off_since
+      elif any($prs[]; codex_review_state as $codex
+          | (.commits.nodes[0].commit.committedDate // .updatedAt) as $pushed
+          | $codex != null and ($codex.commit_sha // "") != .headRefOid
+            and $pushed > $activity and $now - ($pushed | fromdateiso8601) >= 900)
+        then $activity
+      else "" end
+  ' <<<"$state") || return 1
+  if [[ -z $result ]]; then
+    rm -f "$codex_off_file"
+  elif [[ $result != "$off_since" ]]; then
+    printf '%s\n' "$result" >"$codex_off_file"
+  fi
+  printf '%s' "$result"
+}
+
 # Prints "PR, reason another bot is still reviewing the head or -, cache key"
 # per PR. A bot may not start on a new head (quota, no automatic review), so
-# Codex gets 15 minutes to start and running bots one hour to finish.
+# Codex gets 15 minutes to start and running bots one hour to finish. A Codex
+# that stopped reviewing the repository is not waited for.
 other_bot_activity() {
-  jq -r --argjson now "$(date -u +%s)" '
+  local state codex_off=false
+  state=$(cat)
+  [[ -z $(codex_off_since "$state") ]] || codex_off=true
+  jq -r --argjson now "$(date -u +%s)" --argjson codex_off "$codex_off" \
+    "$codex_review_state_jq"'
     .data.repository.pullRequests.nodes[]
     | . as $pr
     | ($now - ((.commits.nodes[0].commit.committedDate // .updatedAt) | fromdateiso8601)) as $age
@@ -303,13 +352,7 @@ other_bot_activity() {
         | select((.checkSuite.app.slug // "") | IN("", "github-actions", "coderabbitai") | not)
         | select(.checkSuite.app.slug != "github-advanced-security" or $codeql_running)
         | .checkSuite.app.slug] | unique) as $running
-    | ([.comments.nodes[]?
-        | select((.author.login // "") == "chatgpt-codex-connector")
-        | .updatedAt as $updated
-        | .body
-        | capture("codex-review-state:v1 (?<state>\\{.*?\\}) -->")?.state
-        | fromjson? | .code_review // empty
-        | .updated = $updated] | last) as $codex
+    | codex_review_state as $codex
     # Codex reacts 👍 once its reviews finish without findings, but can leave
     # its summary on "running".
     | ([.reactions.nodes[]?
@@ -317,7 +360,7 @@ other_bot_activity() {
         | .createdAt] | max // "") as $codex_thumbs_up
     | (if $age < 3600 and ($running | length) > 0 then
          ($running | join(", ")) + " still reviewing"
-       elif $codex == null then "-"
+       elif $codex == null or $codex_off then "-"
        elif ($codex.commit_sha // "") != $pr.headRefOid then
          if $age < 900 then "Codex has not reviewed this head yet" else "-" end
        # A failed review is as final as a completed one.
@@ -330,7 +373,7 @@ other_bot_activity() {
        $pr.headRefOid + ":" + ([.reviews.nodes[]?
          | select((.author.login // "") != "coderabbitai") | .submittedAt // ""] | max // "")]
     | @tsv
-  '
+  ' <<<"$state"
 }
 
 # Prints why unresolved threads from reviewers other than CodeRabbit hold the

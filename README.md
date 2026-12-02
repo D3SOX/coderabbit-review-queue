@@ -28,7 +28,8 @@ requests.
   check run is still running on its head, while Codex has not finished
   reviewing it, or while any reviewer other than CodeRabbit has an unresolved
   thread. Codex gets 15 minutes after a push to start, so a bot that skips a
-  head does not hold the queue.
+  head does not hold the queue. Once Codex ignores a head that long, no PR
+  waits for Codex until it comments or reacts again.
 - Estimates when each queued PR's review starts. The monitor learns how many
   reviews CodeRabbit allows per hour from its own requests and limit replies.
   While it waits, right-click the countdown and choose **Check CodeRabbit now**

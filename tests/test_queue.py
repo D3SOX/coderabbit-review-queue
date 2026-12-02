@@ -1454,6 +1454,42 @@ cat "$state_root/gh-calls"
         self.assertEqual(cached_calls, [])
         self.assertEqual(new_review_calls, ['gh 5'])
 
+    def test_codex_that_stopped_reviewing_the_repository_is_not_waited_for(self):
+        now = datetime.now(timezone.utc)
+
+        def at(minutes_ago):
+            return (now - timedelta(minutes=minutes_ago)).strftime('%Y-%m-%dT%H:%M:%SZ')
+
+        def pr(number, pushed, codex_updated):
+            node = self.pr(number, head=f'head-{number}')
+            node['commits']['nodes'][0]['commit']['committedDate'] = at(pushed)
+            state = json.dumps({'code_review': {'commit_sha': 'head-old', 'status': 'completed'}})
+            node['comments']['nodes'] = [{
+                'author': {'login': 'chatgpt-codex-connector'},
+                'body': f'<!-- codex-review-state:v1 {state} -->',
+                'updatedAt': at(codex_updated)}]
+            return node
+
+        # OpenTubeX: Codex reviews were turned off, but the app stayed
+        # installed. Codex ignored #1's head for 20 minutes.
+        ignored, fresh = pr(1, 20, 40), pr(2, 2, 40)
+        result = self.run_shell(r'''
+state=$(cat)
+show() { other_bot_activity | cut -f1,2; cat "$codex_off_file" 2>/dev/null || echo on; echo ---; }
+show <<<"$state"
+# The evidence is remembered after #1 closes.
+jq '.data.repository.pullRequests.nodes |= map(select(.number == 2))' <<<"$state" | show
+# Codex acting again turns the wait back on.
+jq --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '.data.repository.pullRequests.nodes |= map(
+  select(.number == 2) | .reactions.nodes = [{createdAt: $now,
+    user: {login: "chatgpt-codex-connector[bot]"}}])' <<<"$state" | show
+''', {'data': {'repository': {'pullRequests': {'nodes': [ignored, fresh]}}}})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        off, remembered, back_on, _ = result.stdout.split('---\n')
+        self.assertEqual(off.splitlines(), ['1\t-', '2\t-', at(40)])
+        self.assertEqual(remembered.splitlines(), ['2\t-', at(40)])
+        self.assertEqual(back_on.splitlines(), ['2\tCodex has not reviewed this head yet', 'on'])
+
     def test_repository_list_leaves_out_archived_repositories(self):
         result = self.run_shell(r'''
 gh() {
