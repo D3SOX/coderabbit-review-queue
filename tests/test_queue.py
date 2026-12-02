@@ -3316,6 +3316,36 @@ query_quota 42 title
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertNotIn('unexpected notification', result.stderr)
 
+    def test_quota_check_waits_on_a_recent_unanswered_check_instead_of_asking_again(self):
+        # OpenTubeX#3867: CodeRabbit answered up to 17 minutes late, and every
+        # retry or monitor restart posted another "rate limit" comment.
+        result = self.run_shell(r'''
+github_poll_interval=0
+quota_response_attempts=1
+desktop_notify() { :; }
+poll_wait_background_actions() { :; }
+gh() { [[ $* == *"-X POST"* ]] && echo posted >&2; printf '{"created_at":"%s"}\n' "$(date -u +%FT%TZ)"; }
+check() {
+  asked=$1 reply=$2
+  issue_comments() {
+    jq -n --arg body "@coderabbitai rate limit"$'\n\n'"$queue_comment_footer" \
+      --arg at "$(date -u -d "$asked" +%FT%TZ)" --arg reply "$reply" '
+      [{user: {login: "D3SOX"}, body: $body, created_at: $at}]
+      + if $reply == "" then [] else [{user: {login: "coderabbitai[bot]"},
+          body: "Reviews are available now.", created_at: $reply}] end'
+  }
+  query_quota 42 title 2>&1 | grep -E 'posted|Still waiting' | sed 's/ at .*//' || :
+  echo ---
+}
+check '25 minutes ago' ''
+check '40 minutes ago' ''
+check '10 minutes ago' "$(date -u +%FT%TZ)"
+''')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(result.stdout.split('---\n'), [
+            'Still waiting for CodeRabbit to answer the quota check posted\n',
+            'posted\n', 'posted\n', ''])
+
     def test_merge_uses_selected_method_without_github_auto_merge(self):
         result = self.run_shell(r'''
 gh() {

@@ -217,13 +217,23 @@ query_quota() {
   local pr=$1
   local title=$2
   local command command_at comments row amount unit attempt
+  local body="@coderabbitai rate limit"$'\n\n'"$queue_comment_footer"
 
   printf 'Checking CodeRabbit quota on PR #%s: %s\n' "$pr" "$title"
-  command=$(
-    gh api -X POST "repos/$repo/issues/$pr/comments" \
-      -f body="@coderabbitai rate limit"$'\n\n'"$queue_comment_footer"
-  ) || return 1
-  command_at=$(jq -r '.created_at // empty' <<<"$command")
+  # CodeRabbit can answer after the wait below gives up. After a timeout or a
+  # restart, keep waiting on an unanswered check from the last 30 minutes
+  # instead of asking again.
+  comments=$(issue_comments "$pr") || comments='[]'
+  command_at=$(jq -r --arg body "$body" \
+    --arg cutoff "$(date -u -d '30 minutes ago' +%Y-%m-%dT%H:%M:%SZ)" '
+    [.[] | select(.body == $body and .created_at >= $cutoff) | .created_at] | max // empty
+  ' <<<"$comments")
+  if [[ -n $command_at && -z $(quota_row_from_comments "$command_at" <<<"$comments") ]]; then
+    printf 'Still waiting for CodeRabbit to answer the quota check posted at %s.\n' "$command_at"
+  else
+    command=$(gh api -X POST "repos/$repo/issues/$pr/comments" -f body="$body") || return 1
+    command_at=$(jq -r '.created_at // empty' <<<"$command")
+  fi
   # An empty cutoff would accept every old quota reply on the PR.
   [[ -n $command_at ]] || return 1
 
