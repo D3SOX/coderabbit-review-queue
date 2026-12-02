@@ -217,10 +217,19 @@ quota_check_cancel_requested() {
   [[ -f $quota_check_cancelled_file && ! -s $quota_check_cancelled_file ]]
 }
 
+# Sleeps between polls for CodeRabbit's answer, but not past a cancel.
+quota_poll_sleep() {
+  local second
+  for ((second = 0; second < github_poll_interval; second++)); do
+    ! quota_check_cancel_requested || return 0
+    sleep 1
+  done
+}
+
 query_quota() {
   local pr=$1
   local title=$2
-  local command command_at comments row amount unit attempt cancelled=''
+  local command command_at comments row amount unit attempt=0 cancelled='' started now deadline notified=0
   local body="@coderabbitai rate limit"$'\n\n'"$queue_comment_footer"
 
   printf 'Checking CodeRabbit quota on PR #%s: %s\n' "$pr" "$title"
@@ -230,12 +239,12 @@ query_quota() {
     date -u +%Y-%m-%dT%H:%M:%SZ >"$quota_check_cancelled_file"
   fi
   [[ ! -f $quota_check_cancelled_file ]] || cancelled=$(<"$quota_check_cancelled_file")
-  # CodeRabbit can answer after the wait below gives up. After a timeout or a
-  # restart, keep waiting on an unanswered check from the last 30 minutes
-  # instead of asking again.
+  # CodeRabbit can take over 15 minutes to answer. After a restart, keep
+  # waiting on an unanswered check instead of asking again.
+  started=$(date -u +%s)
   comments=$(issue_comments "$pr") || comments='[]'
   command_at=$(jq -r --arg body "$body" --arg cancelled "$cancelled" \
-    --arg cutoff "$(date -u -d '30 minutes ago' +%Y-%m-%dT%H:%M:%SZ)" '
+    --arg cutoff "$(date -u -d "@$((started - quota_answer_window))" +%Y-%m-%dT%H:%M:%SZ)" '
     [.[] | select(.body == $body and .created_at >= $cutoff and .created_at > $cancelled)
       | .created_at] | max // empty
   ' <<<"$comments")
@@ -248,7 +257,9 @@ query_quota() {
   # An empty cutoff would accept every old quota reply on the PR.
   [[ -n $command_at ]] || return 1
 
-  for ((attempt = 1; attempt <= quota_response_attempts; attempt++)); do
+  deadline=$(( $(date -u -d "$command_at" +%s) + quota_answer_window ))
+  while :; do
+    ((attempt += 1))
     if quota_check_cancel_requested; then
       printf '%s\n' "$command_at" >"$quota_check_cancelled_file"
       printf 'Cancelled the quota check on PR #%s; the next check asks CodeRabbit again.\n' "$pr"
@@ -276,13 +287,19 @@ query_quota() {
       fi
       return 0
     fi
-    sleep "$github_poll_interval"
+    now=$(date -u +%s)
+    (( now < deadline )) || break
+    if (( !notified && now - started >= quota_delay_notice )); then
+      notified=1
+      printf 'CodeRabbit has not answered the quota check after five minutes; still waiting.\n' >&2
+      desktop_notify \
+        'CodeRabbit quota check delayed' \
+        "PR #$pr — $title"$'\n''No response after five minutes. Still waiting; right-click the countdown to cancel the check.'
+    fi
+    quota_poll_sleep
   done
 
-  printf 'CodeRabbit did not answer the quota check within five minutes; retrying in two minutes.\n' >&2
-  desktop_notify \
-    'CodeRabbit quota check delayed' \
-    "PR #$pr — $title"$'\n''No response after five minutes. Retrying in two minutes; the monitor remains active.'
+  printf 'CodeRabbit did not answer the quota check within 30 minutes; asking again in two minutes.\n' >&2
   return 1
 }
 

@@ -68,7 +68,9 @@ snapshot_cache_file=''
 snapshot_cache_lock_file=''
 quota_remaining=-1
 quota_expiry=0
-quota_response_attempts=60
+# CodeRabbit gets this long to answer a quota check before it is asked again.
+quota_answer_window=1800
+quota_delay_notice=300
 quota_retry_delay=120
 review_request_window=600
 # CodeRabbit minute/hour countdowns are floored (e.g. "20 minutes" can mean

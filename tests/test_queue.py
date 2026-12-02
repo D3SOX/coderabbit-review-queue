@@ -3298,6 +3298,39 @@ main --repo example/repo
         self.assertRegex(result.stdout, r'waiting\t\t\t\d+')
         self.assertNotIn('checking\t42', result.stdout)
 
+    def test_quota_check_keeps_waiting_for_a_late_answer(self):
+        # OpenTubeX#3867: CodeRabbit answered after six and a half minutes,
+        # after the monitor had given up and gone back to waiting.
+        result = self.run_shell(r'''
+quota_delay_notice=0
+desktop_notify() { echo "notified: $1"; }
+poll_wait_background_actions() { :; }
+quota_poll_sleep() { :; }
+gh() { printf '{"created_at":"%s"}\n' "$(date -u +%FT%TZ)"; }
+issue_comments() {
+  echo poll >>"$state_root/polls"
+  if (( $(wc -l <"$state_root/polls") < 4 )); then echo '[]'; return; fi
+  jq -n --arg at "$(date -u +%FT%TZ)" '[{user: {login: "coderabbitai[bot]"},
+    body: "Reviews are available now.", created_at: $at}]'
+}
+query_quota 42 title 2>&1
+echo "status $? after $(wc -l <"$state_root/polls")"
+quota_answer_window=0
+issue_comments() { echo '[]'; }
+query_quota 42 title 2>&1 || echo "status $?"
+''')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(result.stdout.splitlines(), [
+            'Checking CodeRabbit quota on PR #42: title',
+            'CodeRabbit has not answered the quota check after five minutes; still waiting.',
+            'notified: CodeRabbit quota check delayed',
+            'CodeRabbit reports reviews are available now.',
+            'status 0 after 4',
+            'Checking CodeRabbit quota on PR #42: title',
+            'CodeRabbit did not answer the quota check within 30 minutes; asking again in two minutes.',
+            'status 1',
+        ])
+
     def test_failed_or_cancelled_quota_check_waits_where_check_now_can_end_it(self):
         result = self.run_shell(r'''
 claim_monitor() { :; }
@@ -3344,10 +3377,10 @@ query_quota 42 title
         # OpenTubeX#3867: CodeRabbit answered up to 17 minutes late, and every
         # retry or monitor restart posted another "rate limit" comment.
         result = self.run_shell(r'''
-github_poll_interval=0
-quota_response_attempts=1
 desktop_notify() { :; }
 poll_wait_background_actions() { :; }
+# Ends the wait after the first poll.
+quota_poll_sleep() { exit 0; }
 gh() { [[ $* == *"-X POST"* ]] && echo posted >&2; printf '{"created_at":"%s"}\n' "$(date -u +%FT%TZ)"; }
 check() {
   asked=$1 reply=$2
