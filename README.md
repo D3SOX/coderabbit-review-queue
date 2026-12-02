@@ -34,7 +34,9 @@ requests.
 - Estimates when each queued PR's review starts. The monitor learns how many
   reviews CodeRabbit allows per hour from its own requests and limit replies.
   While it waits, right-click the countdown and choose **Check CodeRabbit now**
-  to ask right away, for example after a plan upgrade.
+  to ask right away, for example after a plan upgrade. While the monitor waits
+  for CodeRabbit to answer a check, **Cancel CodeRabbit check** stops waiting,
+  and the next check asks again.
 - Shows pending and in-progress reviews separately from finished reviews,
   approvals, unresolved feedback, CI check status, and matching agent-task
   progress. Queue order, the last status, and unexpired review windows

@@ -432,6 +432,15 @@ class StatusMixin:
         self.can_check_quota = False
         self.show_transient_status("Asking CodeRabbit whether reviews are available")
 
+    def cancel_quota_check(self) -> None:
+        repo = self.selected_repo()
+        if not repo:
+            return
+        # The monitor stops waiting for CodeRabbit's answer, and its next check
+        # posts a new rate limit comment.
+        QProcess.startDetached(SCRIPT, ["--repo", repo, "--cancel-quota-check"])
+        self.show_transient_status("Cancelling the CodeRabbit check")
+
     def show_countdown_menu(self, position: QPoint) -> None:
         menu = QMenu(self.timer_label)
         menu.setAttribute(Qt.WA_DeleteOnClose)
@@ -439,6 +448,10 @@ class StatusMixin:
         action.setToolTip("Posts one rate limit check on the first queued PR.")
         action.setEnabled(self.can_check_quota)
         action.triggered.connect(self.check_quota_now)
+        cancel = menu.addAction(QIcon.fromTheme("process-stop"), "Cancel CodeRabbit check")
+        cancel.setToolTip("Stops waiting for CodeRabbit's answer. The next check asks again.")
+        cancel.setEnabled(self.can_cancel_quota_check)
+        cancel.triggered.connect(self.cancel_quota_check)
         menu.popup(self.timer_label.mapToGlobal(position))
 
     def update_countdown_display(self) -> None:
@@ -451,9 +464,15 @@ class StatusMixin:
                  or self.monitor_activity[0] not in {"checking", "triggering"})
         )
         self.can_check_quota = bool(waiting) and self.monitor_pid() is not None
+        self.can_cancel_quota_check = (
+            self.monitor_activity is not None and self.monitor_activity[0] == "checking"
+            and self.monitor_pid() is not None
+        )
         self.timer_label.setToolTip(
             "Right-click to ask CodeRabbit now instead of waiting, for example after a plan change."
-            if self.can_check_quota else ""
+            if self.can_check_quota else
+            "Right-click to cancel the check if CodeRabbit does not answer."
+            if self.can_cancel_quota_check else ""
         )
         repo = self.selected_repo() or self.base_window_title
         # The monitor writes one phase at a time, but several reviews can run

@@ -213,20 +213,31 @@ quota_row_from_comments() {
   '
 }
 
+quota_check_cancel_requested() {
+  [[ -f $quota_check_cancelled_file && ! -s $quota_check_cancelled_file ]]
+}
+
 query_quota() {
   local pr=$1
   local title=$2
-  local command command_at comments row amount unit attempt
+  local command command_at comments row amount unit attempt cancelled=''
   local body="@coderabbitai rate limit"$'\n\n'"$queue_comment_footer"
 
   printf 'Checking CodeRabbit quota on PR #%s: %s\n' "$pr" "$title"
+  # quota-check-cancelled holds the time of the last cancelled check. Empty,
+  # it is a request to cancel; with no check running, it cancels earlier ones.
+  if quota_check_cancel_requested; then
+    date -u +%Y-%m-%dT%H:%M:%SZ >"$quota_check_cancelled_file"
+  fi
+  [[ ! -f $quota_check_cancelled_file ]] || cancelled=$(<"$quota_check_cancelled_file")
   # CodeRabbit can answer after the wait below gives up. After a timeout or a
   # restart, keep waiting on an unanswered check from the last 30 minutes
   # instead of asking again.
   comments=$(issue_comments "$pr") || comments='[]'
-  command_at=$(jq -r --arg body "$body" \
+  command_at=$(jq -r --arg body "$body" --arg cancelled "$cancelled" \
     --arg cutoff "$(date -u -d '30 minutes ago' +%Y-%m-%dT%H:%M:%SZ)" '
-    [.[] | select(.body == $body and .created_at >= $cutoff) | .created_at] | max // empty
+    [.[] | select(.body == $body and .created_at >= $cutoff and .created_at > $cancelled)
+      | .created_at] | max // empty
   ' <<<"$comments")
   if [[ -n $command_at && -z $(quota_row_from_comments "$command_at" <<<"$comments") ]]; then
     printf 'Still waiting for CodeRabbit to answer the quota check posted at %s.\n' "$command_at"
@@ -238,6 +249,11 @@ query_quota() {
   [[ -n $command_at ]] || return 1
 
   for ((attempt = 1; attempt <= quota_response_attempts; attempt++)); do
+    if quota_check_cancel_requested; then
+      printf '%s\n' "$command_at" >"$quota_check_cancelled_file"
+      printf 'Cancelled the quota check on PR #%s; the next check asks CodeRabbit again.\n' "$pr"
+      return 1
+    fi
     poll_wait_background_actions "$attempt"
     comments=$(issue_comments "$pr")
     row=$(quota_row_from_comments "$command_at" <<<"$comments")

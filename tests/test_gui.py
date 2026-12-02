@@ -1141,6 +1141,7 @@ class ReviewRequestRefreshTests(unittest.TestCase):
             (True, later, ("waiting", "", "", 0), 123, True),
             (True, later, ("waiting", "", "", 0), None, False),
             (True, later, ("checking", "4", "Four", 0), 123, False),
+            (True, later, ("checking", "4", "Four", 0), None, False),
             (True, None, None, 123, False),
             (False, later, None, 123, False),
         ]:
@@ -1157,8 +1158,11 @@ class ReviewRequestRefreshTests(unittest.TestCase):
                 window.format_expiry.return_value = "Today"
                 queue_gui.QueueWindow.update_countdown_display(window)
                 self.assertIs(window.can_check_quota, visible)
+                checking = activity is not None and activity[0] == "checking" and pid is not None
+                self.assertIs(window.can_cancel_quota_check, checking)
                 tooltip = window.timer_label.setToolTip.call_args.args[0]
-                self.assertEqual(tooltip.startswith("Right-click"), visible)
+                self.assertEqual(tooltip.startswith("Right-click"), visible or checking)
+                self.assertEqual("cancel" in tooltip, checking)
         window = Mock()
         window.selected_repo.return_value = "example/repo"
         with patch.object(queue_gui_status.QProcess, "startDetached") as start:
@@ -1166,24 +1170,35 @@ class ReviewRequestRefreshTests(unittest.TestCase):
         start.assert_called_once_with(queue_gui_status.SCRIPT, ["--repo", "example/repo", "--check-quota-now"])
         self.assertFalse(window.can_check_quota)
 
-    def test_countdown_menu_checks_coderabbit_now(self):
+    def test_countdown_menu_checks_coderabbit_now_or_cancels_the_check(self):
         app = QApplication.instance() or QApplication([])
         for enabled in (True, False):
             with self.subTest(enabled=enabled):
                 window = Mock()
                 window.timer_label = queue_gui.QLabel("Next review: Today at 16:52")
                 window.can_check_quota = enabled
+                window.can_cancel_quota_check = not enabled
                 with patch.object(queue_gui_status.QMenu, "popup"):
                     queue_gui.QueueWindow.show_countdown_menu(window, queue_gui_status.QPoint(0, 0))
                 menu = window.timer_label.findChild(queue_gui_status.QMenu)
-                action = menu.actions()[0]
+                action, cancel = menu.actions()
                 self.assertEqual(action.text(), "Check CodeRabbit now")
                 self.assertEqual(action.isEnabled(), enabled)
+                self.assertEqual(cancel.text(), "Cancel CodeRabbit check")
+                self.assertEqual(cancel.isEnabled(), not enabled)
+                (action if enabled else cancel).trigger()
                 if enabled:
-                    action.trigger()
                     window.check_quota_now.assert_called_once()
+                else:
+                    window.cancel_quota_check.assert_called_once()
                 menu.deleteLater()
         app.processEvents()
+        window = Mock()
+        window.selected_repo.return_value = "example/repo"
+        with patch.object(queue_gui_status.QProcess, "startDetached") as start:
+            queue_gui.QueueWindow.cancel_quota_check(window)
+        start.assert_called_once_with(
+            queue_gui_status.SCRIPT, ["--repo", "example/repo", "--cancel-quota-check"])
 
     def test_running_review_while_status_loads_says_so(self):
         window = Mock()

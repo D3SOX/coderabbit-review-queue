@@ -3298,6 +3298,30 @@ main --repo example/repo
         self.assertRegex(result.stdout, r'waiting\t\t\t\d+')
         self.assertNotIn('checking\t42', result.stdout)
 
+    def test_failed_or_cancelled_quota_check_waits_where_check_now_can_end_it(self):
+        result = self.run_shell(r'''
+claim_monitor() { :; }
+cleanup_monitor() { :; }
+monitor_snapshot() { printf '{}'; }
+route_all_unresolved() { :; }
+load_stale_rows() { stale=($'42\tnow\tbranch\thead\ttitle\t-'); }
+latest_expiry() { echo 0; }
+shared_expiry() { echo 0; }
+remember_shared_expiry() { :; }
+defer_recent_review_request() { return 1; }
+query_quota() { return 1; }
+sleep() { echo 'slept instead' >&2; exit 99; }
+wait_until() {
+  [[ $1 == 0 ]] && return
+  printf '%s %s\n' "$(( $1 - $(date -u +%s) ))" "$2"
+  cut -f1 "$monitor_state_file"
+  exit 0
+}
+main --repo example/repo
+''')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertRegex(result.stdout, r'^1(19|20) quiet\nwaiting\n$')
+
     def test_normal_quota_checks_do_not_send_desktop_notifications(self):
         for row in ('-1\tnow\t0\tminutes', '0\tnow\t10\tminutes'):
             with self.subTest(row=row):
@@ -3334,17 +3358,30 @@ check() {
       + if $reply == "" then [] else [{user: {login: "coderabbitai[bot]"},
           body: "Reviews are available now.", created_at: $reply}] end'
   }
-  query_quota 42 title 2>&1 | grep -E 'posted|Still waiting' | sed 's/ at .*//' || :
+  query_quota 42 title 2>&1 | grep -E 'posted|Still waiting|Cancelled' | sed 's/ at .*//' || :
   echo ---
 }
 check '25 minutes ago' ''
 check '40 minutes ago' ''
 check '10 minutes ago' "$(date -u +%FT%TZ)"
+# A cancelled check is not waited on again.
+date -u +%FT%TZ >"$quota_check_cancelled_file"
+check '10 minutes ago' ''
+# Cancelling from the GUI while the monitor waits for the answer.
+gh() { printf '{"created_at":"2026-12-02T17:15:35Z"}\n'; : >"$quota_check_cancelled_file"; echo posted >&2; }
+check '40 minutes ago' ''
+cat "$quota_check_cancelled_file"
+# A cancel with no check running cancels the earlier ones.
+gh() { printf '{"created_at":"%s"}\n' "$(date -u +%FT%TZ)"; echo posted >&2; }
+: >"$quota_check_cancelled_file"
+check '10 minutes ago' ''
 ''')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(result.stdout.split('---\n'), [
             'Still waiting for CodeRabbit to answer the quota check posted\n',
-            'posted\n', 'posted\n', ''])
+            'posted\n', 'posted\n', 'posted\n',
+            'posted\nCancelled the quota check on PR #42; the next check asks CodeRabbit again.\n',
+            '2026-12-02T17:15:35Z\nposted\n', ''])
 
     def test_merge_uses_selected_method_without_github_auto_merge(self):
         result = self.run_shell(r'''

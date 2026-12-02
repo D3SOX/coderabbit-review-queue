@@ -505,6 +505,7 @@ class QueueWindow(SettingsMixin, StatusMixin, MonitorHostMixin, RepoIconsMixin, 
         # Rarely needed (after a plan change, for example), so it lives in the
         # countdown's context menu instead of a button.
         self.can_check_quota = False
+        self.can_cancel_quota_check = False
         self.timer_label.setContextMenuPolicy(Qt.CustomContextMenu)
         self.timer_label.customContextMenuRequested.connect(self.show_countdown_menu)
 

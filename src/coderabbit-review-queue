@@ -30,6 +30,7 @@ quota_expiry_file=''
 review_requests_file=''
 review_history_file=''
 check_quota_now_file=''
+quota_check_cancelled_file=''
 auto_delegate_file=''
 stop_when_empty_file=''
 ignore_drafts_file=''
@@ -322,6 +323,10 @@ main() {
         action='check-quota-now'
         shift
         ;;
+      --cancel-quota-check)
+        action='cancel-quota-check'
+        shift
+        ;;
       --set-order)
         action='set-order'
         shift
@@ -436,6 +441,7 @@ main() {
     delegate) for forward_pr in "${delegate_prs[@]}"; do forward_args+=(--delegate "$forward_pr"); done ;;
     set-order) forward_args=(--set-order "${queue_order[@]}") ;;
     check-quota-now) forward_args=(--check-quota-now) ;;
+    cancel-quota-check) forward_args=(--cancel-quota-check) ;;
   esac
   if (( ${#forward_args[@]} > 0 )); then
     forward_status=0
@@ -455,6 +461,8 @@ main() {
     push-settings) push_monitor_settings; return ;;
     set-order) set_queue_order "${queue_order[@]}"; return ;;
     check-quota-now) mkdir -p "$state_root" && : >"$check_quota_now_file"; return ;;
+    # An empty file asks the monitor to stop waiting for CodeRabbit's answer.
+    cancel-quota-check) mkdir -p "$state_root" && : >"$quota_check_cancelled_file"; return ;;
   esac
 
   if [[ $action == task-progress ]]; then
@@ -637,7 +645,10 @@ while true; do
   # A requested check (after a plan change, for example) asks CodeRabbit once.
   rm -f -- "$check_quota_now_file"
   if ! query_quota "$quota_pr" "$quota_title"; then
-    sleep "$quota_retry_delay"
+    # "Check CodeRabbit now" ends this wait early.
+    current_expiry=$(( $(date -u +%s) + quota_retry_delay ))
+    write_monitor_state waiting '' '' "$current_expiry"
+    wait_until "$current_expiry" quiet
     continue
   fi
   # An available review voids any remembered wait.
