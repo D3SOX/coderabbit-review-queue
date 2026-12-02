@@ -1326,8 +1326,10 @@ defer_recent_review_request 2524 head Title
             commit = node['commits']['nodes'][0]['commit']
             commit['committedDate'] = committed
             commit['statusCheckRollup']['contexts']['nodes'] = [
-                {'name': name, 'status': status, 'checkSuite': {'app': {'slug': slug}}}
-                for slug, name, status in checks
+                {'name': name, 'status': status, 'checkSuite': {
+                    'app': {'slug': slug}, 'workflowRun': {'workflow': {'name': workflow}}}}
+                for slug, name, status, *rest in checks
+                for workflow in [rest[0] if rest else None]
             ]
             if codex:
                 commit_sha, status = codex
@@ -1364,6 +1366,13 @@ defer_recent_review_request 2524 head Title
             # its summary on "running".
             pr(12, 5, codex=('head-12', 'running'), thumbs_up_after=2),
             pr(13, 5, codex=('head-13', 'running'), thumbs_up_after=-1),
+            # OpenTubeX#3867: code scanning's check stayed queued after the
+            # CodeQL workflow had uploaded its results.
+            pr(14, 5, checks=[('github-advanced-security', 'CodeQL', 'QUEUED'),
+                              ('github-actions', 'Analyze', 'COMPLETED', 'CodeQL'),
+                              ('github-actions', 'e2e', 'IN_PROGRESS', 'E2E Tests')]),
+            pr(15, 5, checks=[('github-advanced-security', 'CodeQL', 'QUEUED'),
+                              ('github-actions', 'Analyze', 'IN_PROGRESS', 'CodeQL')]),
         ]
         # (opener, resolved, author type of the latest comment)
         threads = {
@@ -1424,22 +1433,24 @@ cat "$state_root/gh-calls"
             part.splitlines() for part in result.stdout.split('---\n'))
         # Off by default: every PR is queued.
         self.assertEqual(sorted(disabled), sorted(
-            [f'queued {n}' for n in range(1, 14)] + ['deferred 0']))
+            [f'queued {n}' for n in range(1, 16)] + ['deferred 0']))
         self.assertEqual(sorted(line for line in enabled if line.startswith('queued')),
-                         ['queued 11', 'queued 12', 'queued 3', 'queued 5', 'queued 6', 'queued 7'])
+                         ['queued 11', 'queued 12', 'queued 14', 'queued 3', 'queued 5', 'queued 6',
+                          'queued 7'])
         self.assertEqual(sorted(line for line in enabled if line.startswith('held')), sorted([
             'held 1: sourcery-ai still reviewing',
             'held 2: Codex has not reviewed this head yet',
             'held 4: 1 unresolved thread from cubic-dev-ai',
             'held 8: Codex still reviewing',
             'held 13: Codex still reviewing',
+            'held 15: github-advanced-security still reviewing',
             'held 9: 2 unresolved threads from revix-ai-review, answered but not resolved',
             'held 10: 2 unresolved threads from cubic-dev-ai, revix-ai-review '
             '(1 answered but not resolved)',
         ]))
-        self.assertIn('deferred 7', enabled)
+        self.assertIn('deferred 8', enabled)
         # Threads are only fetched for PRs no bot is still reviewing.
-        self.assertEqual(first_calls, ['gh 10', 'gh 11', 'gh 12', 'gh 3', 'gh 4', 'gh 5', 'gh 6', 'gh 7', 'gh 9'])
+        self.assertEqual(first_calls, ['gh 10', 'gh 11', 'gh 12', 'gh 14', 'gh 3', 'gh 4', 'gh 5', 'gh 6', 'gh 7', 'gh 9'])
         self.assertEqual(cached_calls, [])
         self.assertEqual(new_review_calls, ['gh 5'])
 

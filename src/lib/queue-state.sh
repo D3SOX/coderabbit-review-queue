@@ -292,9 +292,16 @@ other_bot_activity() {
     .data.repository.pullRequests.nodes[]
     | . as $pr
     | ($now - ((.commits.nodes[0].commit.committedDate // .updatedAt) | fromdateiso8601)) as $age
-    | ([.commits.nodes[0].commit.statusCheckRollup.contexts.nodes[]?
+    | [.commits.nodes[0].commit.statusCheckRollup.contexts.nodes[]?
+        | select((.status // "") != "COMPLETED")] as $incomplete
+    # Code scanning only processes uploads from CodeQL workflows, and its check
+    # can stay queued after they finish, waiting for a category only the base
+    # branch has.
+    | any($incomplete[]; .checkSuite.app.slug == "github-actions"
+        and (.checkSuite.workflowRun.workflow.name // "" | test("codeql"; "i"))) as $codeql_running
+    | ([$incomplete[]
         | select((.checkSuite.app.slug // "") | IN("", "github-actions", "coderabbitai") | not)
-        | select((.status // "") != "COMPLETED")
+        | select(.checkSuite.app.slug != "github-advanced-security" or $codeql_running)
         | .checkSuite.app.slug] | unique) as $running
     | ([.comments.nodes[]?
         | select((.author.login // "") == "chatgpt-codex-connector")
