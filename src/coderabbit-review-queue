@@ -70,9 +70,12 @@ quota_remaining=-1
 quota_expiry=0
 # CodeRabbit gets this long to answer a quota check before it is asked again.
 quota_answer_window=1800
+# The check this monitor stopped waiting for; a late answer still counts.
+quota_abandoned_check=''
 quota_delay_notice=300
 quota_retry_delay=120
-review_request_window=600
+# CodeRabbit can take over 30 minutes to act on a review request.
+review_request_window=1800
 # CodeRabbit minute/hour countdowns are floored (e.g. "20 minutes" can mean
 # almost 21), and comment timestamps can lead the internal refill clock.
 review_window_safety_seconds=10
@@ -135,6 +138,8 @@ defer_recent_review_request() {
   fi
   now=$(date -u +%s)
   (( request_expiry > now )) || return 1
+  # "Check CodeRabbit now" overrides the guard.
+  [[ ! -e $check_quota_now_file ]] || return 1
   wake=$(human_expiry "$request_expiry")
   printf 'A recent review request already exists for PR #%s; rechecking %s.\n' \
     "$pr" "$wake"
@@ -142,7 +147,7 @@ defer_recent_review_request() {
   desktop_notify \
     'CodeRabbit duplicate prevented' \
     "PR #$pr — $title"$'\n'"A review was already requested recently. Rechecking $wake."
-  sleep "$((request_expiry - now))"
+  wait_until "$request_expiry" quiet
 }
 
 main() {

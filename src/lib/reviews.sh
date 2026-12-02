@@ -230,6 +230,7 @@ query_quota() {
   local pr=$1
   local title=$2
   local command command_at comments row amount unit attempt=0 cancelled='' started now deadline notified=0
+  local answered
   local body="@coderabbitai rate limit"$'\n\n'"$queue_comment_footer"
 
   printf 'Checking CodeRabbit quota on PR #%s: %s\n' "$pr" "$title"
@@ -239,21 +240,30 @@ query_quota() {
     date -u +%Y-%m-%dT%H:%M:%SZ >"$quota_check_cancelled_file"
   fi
   [[ ! -f $quota_check_cancelled_file ]] || cancelled=$(<"$quota_check_cancelled_file")
-  # CodeRabbit can take over 15 minutes to answer. After a restart, keep
-  # waiting on an unanswered check instead of asking again.
+  # CodeRabbit can take over 30 minutes to answer. After a restart, keep
+  # waiting on an unanswered check instead of asking again, and use a late
+  # answer to the check this monitor stopped waiting for.
   started=$(date -u +%s)
   comments=$(issue_comments "$pr") || comments='[]'
   command_at=$(jq -r --arg body "$body" --arg cancelled "$cancelled" \
+    --arg abandoned "$quota_abandoned_check" \
     --arg cutoff "$(date -u -d "@$((started - quota_answer_window))" +%Y-%m-%dT%H:%M:%SZ)" '
-    [.[] | select(.body == $body and .created_at >= $cutoff and .created_at > $cancelled)
+    [.[] | select(.body == $body and .created_at > $cancelled
+        and (.created_at >= $cutoff or .created_at == $abandoned))
       | .created_at] | max // empty
   ' <<<"$comments")
-  if [[ -n $command_at && -z $(quota_row_from_comments "$command_at" <<<"$comments") ]]; then
+  answered=''
+  [[ -z $command_at ]] || answered=$(quota_row_from_comments "$command_at" <<<"$comments")
+  if [[ -n $command_at && -n $answered && $command_at == "$quota_abandoned_check" ]]; then
+    printf 'CodeRabbit answered the quota check posted at %s late.\n' "$command_at"
+  elif [[ -n $command_at && -z $answered ]] &&
+    (( $(date -u -d "$command_at" +%s) >= started - quota_answer_window )); then
     printf 'Still waiting for CodeRabbit to answer the quota check posted at %s.\n' "$command_at"
   else
     command=$(gh api -X POST "repos/$repo/issues/$pr/comments" -f body="$body") || return 1
     command_at=$(jq -r '.created_at // empty' <<<"$command")
   fi
+  quota_abandoned_check=''
   # An empty cutoff would accept every old quota reply on the PR.
   [[ -n $command_at ]] || return 1
 
@@ -300,6 +310,7 @@ query_quota() {
   done
 
   printf 'CodeRabbit did not answer the quota check within 30 minutes; asking again in two minutes.\n' >&2
+  quota_abandoned_check=$command_at
   return 1
 }
 

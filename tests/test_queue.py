@@ -1239,12 +1239,16 @@ wait_for_review_completion 2524 2026-10-30T13:50:31Z head Title
         result = self.run_shell(r'''
 recent_review_request_expiry() { echo 4102444800; }
 desktop_notify() { :; }
-sleep() { cat "$monitor_state_file"; }
+wait_until() { cat "$monitor_state_file"; echo "wait $*"; }
 write_monitor_state checking 2524 Title
 defer_recent_review_request 2524 head Title
+# "Check CodeRabbit now" overrides the guard.
+: >"$check_quota_now_file"
+defer_recent_review_request 2524 head Title || echo 'not deferred'
 ''')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('waiting\t\t\t4102444800', result.stdout)
+        self.assertEqual(result.stdout.splitlines()[-3:], [
+            'waiting\t\t\t4102444800', 'wait 4102444800 quiet', 'not deferred'])
 
     @staticmethod
     def pr(number, author='human', description='', head='head'):
@@ -3330,6 +3334,33 @@ query_quota 42 title 2>&1 || echo "status $?"
             'CodeRabbit did not answer the quota check within 30 minutes; asking again in two minutes.',
             'status 1',
         ])
+
+    def test_late_answer_to_an_abandoned_quota_check_is_used(self):
+        # OpenTubeX#3867: CodeRabbit answered after 32 minutes, and the
+        # monitor asked again seven seconds later.
+        result = self.run_shell(r'''
+poll_wait_background_actions() { :; }
+quota_poll_sleep() { :; }
+gh() { echo posted >&2; printf '{"created_at":"%s"}\n' "$(date -u +%FT%TZ)"; }
+asked=$(date -u -d '32 minutes ago' +%FT%TZ)
+issue_comments() {
+  jq -n --arg body "@coderabbitai rate limit"$'\n\n'"$queue_comment_footer" \
+    --arg asked "$asked" --arg now "$(date -u +%FT%TZ)" '
+    [{user: {login: "D3SOX"}, body: $body, created_at: $asked},
+     {user: {login: "coderabbitai[bot]"}, body: "Reviews are available now.", created_at: $now}]'
+}
+quota_abandoned_check=$asked
+query_quota 42 title 2>&1
+# Without that, an answered check is not reused.
+quota_abandoned_check=''
+query_quota 42 title 2>&1 | grep posted
+''')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        lines = result.stdout.splitlines()
+        self.assertEqual(len(lines), 4, result.stdout)
+        self.assertEqual(lines[0], 'Checking CodeRabbit quota on PR #42: title')
+        self.assertRegex(lines[1], r'^CodeRabbit answered the quota check posted at .* late\.$')
+        self.assertEqual(lines[2:], ['CodeRabbit reports reviews are available now.', 'posted'])
 
     def test_failed_or_cancelled_quota_check_waits_where_check_now_can_end_it(self):
         result = self.run_shell(r'''
