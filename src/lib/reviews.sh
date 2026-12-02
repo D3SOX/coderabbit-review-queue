@@ -151,10 +151,13 @@ quota_row_from_comments() {
     include "coderabbit-limits";
     [
       .[]
+      # CodeRabbit can report a limit by editing its PR summary instead of
+      # answering the check.
       | select(
           .user.login == "coderabbitai[bot]"
-          and .created_at >= $since
+          and (.updated_at // .created_at) >= $since
         )
+      | (.at = (.updated_at // .created_at))
       | . as $comment
       | .body as $body
       | (
@@ -176,13 +179,13 @@ quota_row_from_comments() {
       | if ($body | test("reviews are available now"; "i")) then
           {
             remaining: -1,
-            at: $comment.created_at,
+            at: $comment.at,
             timer: null
           }
         elif $remaining != null then
           {
             remaining: $remaining,
-            at: $comment.created_at,
+            at: $comment.at,
             timer: $timer
           }
         elif (
@@ -194,7 +197,7 @@ quota_row_from_comments() {
         ) then
           {
             remaining: 0,
-            at: $comment.created_at,
+            at: $comment.at,
             timer: $timer
           }
         else

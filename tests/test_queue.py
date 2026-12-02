@@ -1871,6 +1871,20 @@ echo "woke at $clock"
                                             'updatedAt': '2026-11-13T15:04:27Z', 'body': body}]
                 self.assertEqual(self.rows('timer_rows', [pr]), [3143])
 
+    def test_quota_check_reads_a_limit_coderabbit_edits_into_its_summary(self):
+        # OpenTubeX#3870: CodeRabbit left the quota check unanswered and edited
+        # its PR summary to "Review limit reached" instead.
+        summary = {'user': {'login': 'coderabbitai[bot]'}, 'created_at': '2026-12-02T16:41:00Z',
+                   'updated_at': '2026-12-02T18:33:12Z',
+                   'body': ('<!-- This is an auto-generated comment: rate limited by coderabbit.ai -->\n'
+                            '> ## Review limit reached\n>\n'
+                            '> **Next included review available in 16 minutes.**')}
+        result = self.run_shell("quota_row_from_comments 2026-12-02T18:24:33Z", [summary])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, '0\t2026-12-02T18:33:12Z\t16\tminutes\n')
+        result = self.run_shell("quota_row_from_comments 2026-12-02T18:34:00Z", [summary])
+        self.assertEqual(result.stdout, '')
+
     def test_available_reply_voids_older_rate_limits(self):
         limited = {'author': {'login': 'coderabbitai'}, 'updatedAt': '2026-11-13T14:00:00Z',
                    'body': 'More reviews will be available in 59 minutes.'}
