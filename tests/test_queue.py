@@ -1871,6 +1871,23 @@ echo "woke at $clock"
                                             'updatedAt': '2026-11-13T15:04:27Z', 'body': body}]
                 self.assertEqual(self.rows('timer_rows', [pr]), [3143])
 
+    def test_chat_rate_limit_reply_is_understood(self):
+        # OpenTubeX#3909: the quota check itself hit CodeRabbit's chat limit.
+        body = ("<!-- This is an auto-generated reply by CodeRabbit -->\n### Rate Limit Exceeded\n\n"
+                "`@D3SOX` have exceeded the limit for the number of chat messages per hour. "
+                "Please wait **13 minutes and 24 seconds** before sending another message.\n\n"
+                "CodeRabbit didn't process this message and won't process it later. "
+                "Send it again after **2026-12-03 14:17:29 UTC**.")
+        comments = [{'user': {'login': 'coderabbitai[bot]'}, 'created_at': '2026-12-03T14:04:04Z',
+                     'updated_at': '2026-12-03T14:04:04Z', 'body': body}]
+        result = self.run_shell("quota_row_from_comments 2026-12-03T14:03:58Z", comments)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, '0\t2026-12-03T14:04:04Z\t804\tseconds\n')
+        pr = self.pr(3909)
+        pr['comments']['nodes'] = [{'author': {'login': 'coderabbitai'},
+                                    'updatedAt': '2026-12-03T14:04:04Z', 'body': body}]
+        self.assertEqual(self.rows('timer_rows', [pr]), [3909])
+
     def test_quota_check_reads_a_limit_coderabbit_edits_into_its_summary(self):
         # OpenTubeX#3870: CodeRabbit left the quota check unanswered and edited
         # its PR summary to "Review limit reached" instead.
