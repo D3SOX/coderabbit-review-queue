@@ -440,6 +440,24 @@ skip_head() {
   desktop_notify 'CodeRabbit review skipped' "PR #$pr: $title"$'\n'"$reason"
 }
 
+# CodeRabbit cancels a running review about a minute after a push, which frees
+# its slot. Give the replaced head's review that long to end, so the quota
+# check that follows does not see the slot still taken.
+wait_for_replaced_review_end() {
+  local head_sha=$1 since=$2 deadline statuses
+  deadline=$(( $(date -u +%s) + replaced_review_settle_seconds ))
+  while :; do
+    statuses=$(coderabbit_commit_statuses "$head_sha" "$since") || statuses='{}'
+    jq -e --arg since "$since" '
+      [.statuses[]? | select(.context == "CodeRabbit" and .created_at >= $since)]
+      | sort_by(.created_at) | last
+      | (.description // "Review in progress") != "Review in progress"
+    ' <<<"$statuses" >/dev/null && return 0
+    (( $(date -u +%s) < deadline )) || return 0
+    sleep "$github_poll_interval"
+  done
+}
+
 wait_for_review_completion() {
   local pr=$1
   local triggered_at=$2
@@ -456,6 +474,7 @@ wait_for_review_completion() {
       ' <<<"$snapshot_state" >/dev/null; then
       printf 'PR #%s was closed or received a new head; no longer watching %s.\n' \
         "$pr" "${head_sha:0:7}"
+      wait_for_replaced_review_end "$head_sha" "$triggered_at"
       return 5
     fi
     statuses=$(coderabbit_commit_statuses "$head_sha" "$triggered_at")

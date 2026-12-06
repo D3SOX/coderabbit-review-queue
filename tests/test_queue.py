@@ -1094,6 +1094,37 @@ status=0
                 if expected:
                     self.assertIn('asking CodeRabbit for its quota again', result.stdout)
 
+    def test_new_head_waits_for_the_old_review_to_be_cancelled_before_rechecking(self):
+        # CodeRabbit cancelled OpenTubeX#3979's review 49 seconds after the
+        # push. A recheck before that still reports the slot as taken.
+        result = self.run_shell(r'''
+poll_wait_background_actions() { :; }
+desktop_notify() { :; }
+snapshot() { jq -n '{data: {repository: {pullRequests: {nodes: [{number: 3979, headRefOid: "new"}]}}}}'; }
+gh() {
+  case "$*" in
+    *'/check-runs'*)
+      polls=$(( $(cat "$state_root/polls" 2>/dev/null || echo 0) + 1 ))
+      echo "$polls" >"$state_root/polls"
+      conclusion=null status='"in_progress"'
+      (( polls < 3 )) || { conclusion='"cancelled"' status='"completed"'; }
+      echo "{\"check_runs\":[{\"name\":\"CodeRabbit\",\"app\":{\"slug\":\"coderabbitai\"},\"status\":$status,\"conclusion\":$conclusion,\"started_at\":\"2026-12-06T13:11:05Z\"}]}"
+      ;;
+    *) return 99 ;;
+  esac
+}
+sleep() { :; }
+mkdir -p "$state_root"
+printf '%s\n' "$(( $(date -u +%s) + 3600 ))" >"$quota_expiry_file"
+status=0
+( watch_review_completion 3979 2026-12-06T13:10:38Z old title ) || status=$?
+(( status == 5 )) || exit 41
+[[ -e $check_quota_now_file ]] || exit 42
+cat "$state_root/polls"
+''')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(result.stdout.split()[-1], '3')
+
     def test_failed_review_action_ends_completion_wait(self):
         result = self.run_shell(r'''
 wait_for_github_quota() { :; }
@@ -4603,6 +4634,7 @@ poll_wait_background_actions() { :; }
 snapshot() { cat; }
 gh() { return 99; }
 sleep() { exit 97; }
+replaced_review_settle_seconds=0
 wait_for_review_completion 42 2026-10-27T11:04:04Z head Title
 ''', {'data': {'repository': {'pullRequests': {'nodes': nodes}}}})
                 self.assertEqual(result.returncode, 5, result.stdout + result.stderr)

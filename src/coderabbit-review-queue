@@ -88,6 +88,8 @@ acceptance_response_attempts=36
 completion_delay_notice_attempts=120
 completion_timeout_attempts=1440
 review_skipped_polls=24
+# How long a review on a replaced head gets to be cancelled.
+replaced_review_settle_seconds=120
 force_delegation=0
 force_local_agents=0
 force_local_monitor=0
