@@ -506,6 +506,8 @@ class QueueWindow(SettingsMixin, StatusMixin, MonitorHostMixin, RepoIconsMixin, 
         # countdown's context menu instead of a button.
         self.can_check_quota = False
         self.can_cancel_quota_check = False
+        # (repo, monitor activity, deadline) of a check or cancel the monitor has not picked up yet.
+        self.quota_request = None
         self.timer_label.setContextMenuPolicy(Qt.CustomContextMenu)
         self.timer_label.customContextMenuRequested.connect(self.show_countdown_menu)
 

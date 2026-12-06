@@ -1,4 +1,5 @@
 import os
+from functools import partial
 from pathlib import Path
 import tempfile
 import time
@@ -1087,6 +1088,7 @@ class ReviewRequestRefreshTests(unittest.TestCase):
                 window.has_queued_reviews = next_review_at is not None
                 window.next_review_at = next_review_at
                 window.format_expiry.return_value = "Today"
+                window.quota_request = None
                 queue_gui.QueueWindow.update_countdown_display(window)
                 state, _tooltip, drawn_label, drawn_count = window.set_tray_state.call_args.args
                 self.assertEqual((state, drawn_label, drawn_count), ("reviewing", label, count))
@@ -1114,6 +1116,7 @@ class ReviewRequestRefreshTests(unittest.TestCase):
                 window.selected_repo.return_value = "example/repo"
                 window.active_reviews = [("1", "One"), ("2", "Two")]
                 window.has_queued_reviews = False
+                window.quota_request = None
                 queue_gui.QueueWindow.update_countdown_display(window)
                 window.timer_label.setText.assert_called_once_with(expected)
                 self.assertEqual(window.set_tray_state.call_args.args[0], tray)
@@ -1130,6 +1133,7 @@ class ReviewRequestRefreshTests(unittest.TestCase):
                 window.has_queued_reviews = True
                 window.next_review_at = None
                 window.monitor_pid.return_value = pid
+                window.quota_request = None
                 queue_gui.QueueWindow.update_countdown_display(window)
                 window.timer_label.setText.assert_called_once_with(
                     f"Next review: {expected} · Reviews in progress (#1, #2)"
@@ -1156,6 +1160,7 @@ class ReviewRequestRefreshTests(unittest.TestCase):
                 window.next_review_at = next_review_at
                 window.monitor_pid.return_value = pid
                 window.format_expiry.return_value = "Today"
+                window.quota_request = None
                 queue_gui.QueueWindow.update_countdown_display(window)
                 self.assertIs(window.can_check_quota, visible)
                 checking = activity is not None and activity[0] == "checking" and pid is not None
@@ -1163,12 +1168,44 @@ class ReviewRequestRefreshTests(unittest.TestCase):
                 tooltip = window.timer_label.setToolTip.call_args.args[0]
                 self.assertEqual(tooltip.startswith("Right-click"), visible or checking)
                 self.assertEqual("cancel" in tooltip, checking)
+
+    def test_quota_menu_stays_disabled_until_the_monitor_picks_up_the_request(self):
+        later = queue_gui.QDateTime.currentDateTime().addSecs(53 * 60)
+        waiting = ("waiting", "", "", later.toSecsSinceEpoch())
+        checking = ("checking", "4", "Four", 0)
         window = Mock()
+        window.base_window_title = "CodeRabbit Review Queue"
+        window.status_loading_repo = None
         window.selected_repo.return_value = "example/repo"
+        window.active_reviews = []
+        window.has_queued_reviews = True
+        window.next_review_at = later
+        window.monitor_pid.return_value = 123
+        window.format_expiry.return_value = "Today"
+        window.monitor_activity = waiting
+        window.request_quota_action = partial(queue_gui.QueueWindow.request_quota_action, window)
         with patch.object(queue_gui_status.QProcess, "startDetached") as start:
             queue_gui.QueueWindow.check_quota_now(window)
         start.assert_called_once_with(queue_gui_status.SCRIPT, ["--repo", "example/repo", "--check-quota-now"])
+        # The countdown ticks before the monitor answers; the entry stays off.
+        queue_gui.QueueWindow.update_countdown_display(window)
         self.assertFalse(window.can_check_quota)
+        window.monitor_activity = checking
+        queue_gui.QueueWindow.update_countdown_display(window)
+        self.assertIsNone(window.quota_request)
+        self.assertTrue(window.can_cancel_quota_check)
+
+        with patch.object(queue_gui_status.QProcess, "startDetached") as start:
+            queue_gui.QueueWindow.cancel_quota_check(window)
+        start.assert_called_once_with(
+            queue_gui_status.SCRIPT, ["--repo", "example/repo", "--cancel-quota-check"])
+        queue_gui.QueueWindow.update_countdown_display(window)
+        self.assertFalse(window.can_cancel_quota_check)
+        # A request the monitor never picks up stops blocking the menu.
+        with patch.object(queue_gui_status.time, "monotonic",
+                          return_value=window.quota_request[2] + 1):
+            queue_gui.QueueWindow.update_countdown_display(window)
+        self.assertTrue(window.can_cancel_quota_check)
 
     def test_countdown_menu_checks_coderabbit_now_or_cancels_the_check(self):
         app = QApplication.instance() or QApplication([])
@@ -1193,12 +1230,6 @@ class ReviewRequestRefreshTests(unittest.TestCase):
                     window.cancel_quota_check.assert_called_once()
                 menu.deleteLater()
         app.processEvents()
-        window = Mock()
-        window.selected_repo.return_value = "example/repo"
-        with patch.object(queue_gui_status.QProcess, "startDetached") as start:
-            queue_gui.QueueWindow.cancel_quota_check(window)
-        start.assert_called_once_with(
-            queue_gui_status.SCRIPT, ["--repo", "example/repo", "--cancel-quota-check"])
 
     def test_running_review_while_status_loads_says_so(self):
         window = Mock()
@@ -1208,6 +1239,7 @@ class ReviewRequestRefreshTests(unittest.TestCase):
         window.selected_repo.return_value = "example/repo"
         window.active_reviews = []
         window.has_queued_reviews = False
+        window.quota_request = None
         queue_gui.QueueWindow.update_countdown_display(window)
         window.timer_label.setText.assert_called_once_with(
             "Next review: Loading status… · Review in progress on #3"
@@ -1221,6 +1253,7 @@ class ReviewRequestRefreshTests(unittest.TestCase):
         window.selected_repo.return_value = "new/repo"
         window.active_reviews = []
 
+        window.quota_request = None
         queue_gui.QueueWindow.update_countdown_display(window)
 
         window.timer_label.setText.assert_called_once_with(
@@ -1656,6 +1689,7 @@ class ReviewRequestRefreshTests(unittest.TestCase):
         window.has_queued_reviews = True
         window.selected_repo.return_value = "example/repo"
 
+        window.quota_request = None
         queue_gui.QueueWindow.update_countdown_display(window)
 
         window.timer_label.setText.assert_called_with(
@@ -1669,6 +1703,7 @@ class ReviewRequestRefreshTests(unittest.TestCase):
         window.has_queued_reviews = True
         window.selected_repo.return_value = "example/repo"
 
+        window.quota_request = None
         queue_gui.QueueWindow.update_countdown_display(window)
 
         window.timer_label.setText.assert_called_once_with(
@@ -1684,6 +1719,7 @@ class ReviewRequestRefreshTests(unittest.TestCase):
         window.selected_repo.return_value = "example/repo"
         window.monitor_pid.return_value = None
 
+        window.quota_request = None
         queue_gui.QueueWindow.update_countdown_display(window)
 
         window.timer_label.setText.assert_called_once_with(

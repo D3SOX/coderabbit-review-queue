@@ -3,6 +3,7 @@
 import fcntl
 import os
 import re
+import time
 from functools import wraps
 from pathlib import Path
 
@@ -19,6 +20,9 @@ from queue_gui_tray import check_icon
 WAITING_FOR_BOTS = "Waiting for bots"
 # Rows the user can reorder; held PRs keep their place once released.
 MOVABLE_STATUSES = {"Queued", WAITING_FOR_BOTS}
+# The monitor takes a few seconds to pick up a check or cancel request. Stop
+# treating it as pending after this long in case the request never arrived.
+QUOTA_REQUEST_TIMEOUT = 60
 
 def preserve_viewport(table_name):
     """Keep refreshes anchored to content, not selection or a stale row index."""
@@ -423,23 +427,29 @@ class StatusMixin:
             return
         self.play_availability_sound()
 
-    def check_quota_now(self) -> None:
+    def request_quota_action(self, flag: str, message: str) -> None:
         repo = self.selected_repo()
         if not repo:
             return
-        # The monitor's host ends its wait and asks CodeRabbit once.
-        QProcess.startDetached(SCRIPT, ["--repo", repo, "--check-quota-now"])
+        QProcess.startDetached(SCRIPT, ["--repo", repo, flag])
+        # Both menu entries stay disabled until the monitor's phase changes.
+        self.quota_request = (
+            repo, self.monitor_activity, time.monotonic() + QUOTA_REQUEST_TIMEOUT
+        )
         self.can_check_quota = False
-        self.show_transient_status("Asking CodeRabbit whether reviews are available")
+        self.can_cancel_quota_check = False
+        self.show_transient_status(message)
+
+    def check_quota_now(self) -> None:
+        # The monitor's host ends its wait and asks CodeRabbit once.
+        self.request_quota_action(
+            "--check-quota-now", "Asking CodeRabbit whether reviews are available"
+        )
 
     def cancel_quota_check(self) -> None:
-        repo = self.selected_repo()
-        if not repo:
-            return
         # The monitor stops waiting for CodeRabbit's answer, and its next check
         # posts a new rate limit comment.
-        QProcess.startDetached(SCRIPT, ["--repo", repo, "--cancel-quota-check"])
-        self.show_transient_status("Cancelling the CodeRabbit check")
+        self.request_quota_action("--cancel-quota-check", "Cancelling the CodeRabbit check")
 
     def show_countdown_menu(self, position: QPoint) -> None:
         menu = QMenu(self.timer_label)
@@ -463,9 +473,18 @@ class StatusMixin:
             and (self.monitor_activity is None
                  or self.monitor_activity[0] not in {"checking", "triggering"})
         )
-        self.can_check_quota = bool(waiting) and self.monitor_pid() is not None
+        request = self.quota_request
+        if request is not None and (
+            request[:2] != (self.selected_repo(), self.monitor_activity)
+            or time.monotonic() > request[2]
+        ):
+            request = self.quota_request = None
+        self.can_check_quota = (
+            request is None and bool(waiting) and self.monitor_pid() is not None
+        )
         self.can_cancel_quota_check = (
-            self.monitor_activity is not None and self.monitor_activity[0] == "checking"
+            request is None
+            and self.monitor_activity is not None and self.monitor_activity[0] == "checking"
             and self.monitor_pid() is not None
         )
         self.timer_label.setToolTip(
