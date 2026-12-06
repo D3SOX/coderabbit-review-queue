@@ -1190,7 +1190,7 @@ recent_review_request_expiry() {
   local pr=$1
   local head_sha=$2
   local now cutoff cutoff_iso comments github_at github_epoch local_epoch=0
-  local expiry=0
+  local expiry=0 resolved=false
 
   now=$(date -u +%s)
   cutoff=$((now - review_request_window))
@@ -1203,6 +1203,13 @@ recent_review_request_expiry() {
         END { print requested_at + 0 }
       ' "$review_requests_file"
     )
+    # The queue's own last request on the PR guards only the head it asked for
+    # (above), and nothing once CodeRabbit finished it. A new head pushed after
+    # a review, or after a push cancelled one, can be requested at once.
+    resolved=$(awk -F '\t' -v pr="$pr" -v head="$head_sha" '
+      $1 == pr { last_head = $2; last_at = $3; seen = 1 }
+      END { print (seen && (last_at == 0 || last_head != head)) ? "true" : "false" }
+    ' "$review_requests_file")
   fi
   if (( local_epoch > cutoff )); then
     expiry=$((local_epoch + review_request_window))
@@ -1210,7 +1217,7 @@ recent_review_request_expiry() {
 
   comments=$(issue_comments "$pr") || return 1
   github_at=$(
-    jq -r -L "$script_dir/lib" --arg cutoff "$cutoff_iso" '
+    jq -r -L "$script_dir/lib" --arg cutoff "$cutoff_iso" --argjson resolved "$resolved" '
       include "review-feedback";
       include "coderabbit-limits";
       . as $comments
@@ -1220,6 +1227,7 @@ recent_review_request_expiry() {
               .user.login != "coderabbitai[bot]"
               and .created_at >= $cutoff
               and ((.body | without_queue_footer) == "@coderabbitai review")
+              and ($resolved and (.body | contains("Posted automatically by [coderabbit-review-queue]")) | not)
             )
       ]
       | sort_by(.created_at)

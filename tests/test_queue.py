@@ -45,6 +45,29 @@ gh() {
 ''')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_finished_queue_request_does_not_guard_a_new_head(self):
+        # OpenTubeX#3979 got a new head right after its review was cancelled,
+        # but the queue's request for the old head still held the whole queue.
+        for footer, last_head, cleared, guarded in [
+            (True, 'old', False, False), (True, 'new', True, False),
+            (True, 'new', False, True), (False, 'old', True, True),
+        ]:
+            with self.subTest(footer=footer, last_head=last_head, cleared=cleared):
+                result = self.run_shell(rf'''
+gh() {{
+  body="@coderabbitai review"
+  {'body+=$' + "'\\n\\n'" + '"$queue_comment_footer"' if footer else ':'}
+  jq -nc --arg body "$body" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    '[[{{user: {{login: "D3SOX"}}, created_at: $at, updated_at: $at, body: $body}}]]'
+}}
+mkdir -p "$state_root"
+printf '1\t{last_head}\t%s\n' "$(date -u +%s)" >"$review_requests_file"
+{f'clear_review_request 1 {last_head}' if cleared else ':'}
+(( $(recent_review_request_expiry 1 new) > $(date -u +%s) )) && echo guarded || echo free
+''')
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(result.stdout.split()[-1], 'guarded' if guarded else 'free')
+
     def test_github_get_revalidates_with_etag(self):
         result = self.run_shell(r'''
 gh() {
