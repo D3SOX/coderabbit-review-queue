@@ -630,6 +630,12 @@ watch_review_completion() {
       remember_shared_expiry "$(latest_expiry "$(monitor_snapshot)")"
       ;;
   esac
+  # A review CodeRabbit skips, cancels (after a push, for example) or does not
+  # finish frees its slot, so the wait it reported can be over early. Ask again.
+  if (( status >= 3 && status <= 5 && $(shared_expiry) > $(date -u +%s) )); then
+    printf 'The review of PR #%s ended early; asking CodeRabbit for its quota again.\n' "$pr"
+    : >"$check_quota_now_file"
+  fi
   if (( status == 0 )); then
     state=$(monitor_snapshot)
     process_approval_actions_async "$state"

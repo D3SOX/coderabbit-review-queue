@@ -1065,6 +1065,35 @@ exit "$status"
         self.assertIn('bot user not eligible for review', result.stdout)
         self.assertEqual(result.stdout.split()[-1], 'skipped')
 
+    def test_cancelled_review_rechecks_a_remembered_wait(self):
+        # OpenTubeX#3979: a push cancelled the review, which freed its slot,
+        # but the queue kept waiting out the 29 minutes CodeRabbit had named.
+        for remembered, expected in [(3600, True), (-60, False)]:
+            with self.subTest(remembered=remembered):
+                result = self.run_shell(rf'''
+poll_wait_background_actions() {{ :; }}
+desktop_notify() {{ :; }}
+snapshot() {{ return 1; }}
+gh() {{
+  case "$*" in
+    *'/check-runs'*) echo '{{"check_runs":[{{"name":"CodeRabbit","app":{{"slug":"coderabbitai"}},"status":"completed","conclusion":"cancelled","started_at":"2026-12-06T13:11:05Z","completed_at":"2026-12-06T13:13:24Z","output":{{"title":"Review cancelled"}}}}]}}' ;;
+    *'/comments?'*) echo '[[]]' ;;
+    *) return 99 ;;
+  esac
+}}
+sleep() {{ echo 'Still waiting after the cancel' >&2; exit 99; }}
+mkdir -p "$state_root"
+printf '%s\n' "$(( $(date -u +%s) + {remembered} ))" >"$quota_expiry_file"
+status=0
+( watch_review_completion 3979 2026-12-06T13:10:38Z head title ) || status=$?
+(( status == 4 )) || exit 41
+[[ -e $check_quota_now_file ]] && echo requested || echo none
+''')
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(result.stdout.split()[-1], 'requested' if expected else 'none')
+                if expected:
+                    self.assertIn('asking CodeRabbit for its quota again', result.stdout)
+
     def test_failed_review_action_ends_completion_wait(self):
         result = self.run_shell(r'''
 wait_for_github_quota() { :; }
