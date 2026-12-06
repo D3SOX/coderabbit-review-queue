@@ -435,6 +435,7 @@ wait_for_acceptance() {
 # Leaves a head CodeRabbit refuses to review out of the queue until a new push.
 skip_head() {
   local pr=$1 head_sha=$2 title=$3 reason=$4
+  reason=${reason%.}
   printf '%s\t%s\t%s\n' "$pr" "$head_sha" "$reason" >>"$skipped_heads_file"
   printf 'Skipping PR #%s: %s. Continuing with the queue.\n' "$pr" "$reason"
   desktop_notify 'CodeRabbit review skipped' "PR #$pr: $title"$'\n'"$reason"
