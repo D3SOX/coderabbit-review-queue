@@ -229,11 +229,37 @@ quota_poll_sleep() {
   done
 }
 
+# Sets late_quota_row and late_quota_pr to the newest answer to a quota check
+# the monitor stopped waiting for. CodeRabbit's quota covers the repository,
+# so a late answer on any PR is current. Forgets checks once they are too old.
+# Takes the PR being checked and its comments, which need no second request.
+find_late_quota_answer() {
+  local pr=$1 check check_pr asked row oldest
+  local -a kept=()
+  local -A comments=([$pr]=$2)
+  late_quota_row='' late_quota_pr=''
+  oldest=$(date -u -d "@$(( $(date -u +%s) - quota_late_answer_window ))" +%Y-%m-%dT%H:%M:%SZ)
+  for check in "${quota_unanswered_checks[@]}"; do
+    IFS=$'\t' read -r check_pr asked <<<"$check"
+    [[ $asked > "$oldest" ]] || continue
+    kept+=("$check")
+    [[ -v comments[$check_pr] ]] || comments[$check_pr]=$(issue_comments "$check_pr") ||
+      comments[$check_pr]='[]'
+    row=$(quota_row_from_comments "$asked" <<<"${comments[$check_pr]}")
+    # The second field is the answer's time.
+    if [[ -n $row && ( -z $late_quota_row || $(cut -f2 <<<"$row") > $(cut -f2 <<<"$late_quota_row") ) ]]; then
+      late_quota_row=$row
+      late_quota_pr=$check_pr
+    fi
+  done
+  quota_unanswered_checks=("${kept[@]}")
+  [[ -n $late_quota_row ]]
+}
+
 query_quota() {
   local pr=$1
   local title=$2
-  local command command_at comments row amount unit attempt=0 cancelled='' started now deadline notified=0
-  local answered
+  local command command_at comments row='' amount unit attempt=0 cancelled='' started now deadline notified=0
   local body="@coderabbitai rate limit"$'\n\n'"$queue_comment_footer"
 
   printf 'Checking CodeRabbit quota on PR #%s: %s\n' "$pr" "$title"
@@ -245,63 +271,50 @@ query_quota() {
   [[ ! -f $quota_check_cancelled_file ]] || cancelled=$(<"$quota_check_cancelled_file")
   # CodeRabbit can take over 30 minutes to answer. After a restart, keep
   # waiting on an unanswered check instead of asking again, and use a late
-  # answer to the check this monitor stopped waiting for.
+  # answer to a check this monitor stopped waiting for.
   started=$(date -u +%s)
   comments=$(issue_comments "$pr") || comments='[]'
   command_at=$(jq -r --arg body "$body" --arg cancelled "$cancelled" \
-    --arg abandoned "$quota_abandoned_check" \
     --arg cutoff "$(date -u -d "@$((started - quota_answer_window))" +%Y-%m-%dT%H:%M:%SZ)" '
-    [.[] | select(.body == $body and .created_at > $cancelled
-        and (.created_at >= $cutoff or .created_at == $abandoned))
+    [.[] | select(.body == $body and .created_at > $cancelled and .created_at >= $cutoff)
       | .created_at] | max // empty
   ' <<<"$comments")
-  answered=''
-  [[ -z $command_at ]] || answered=$(quota_row_from_comments "$command_at" <<<"$comments")
-  if [[ -n $command_at && -n $answered && $command_at == "$quota_abandoned_check" ]]; then
-    printf 'CodeRabbit answered the quota check posted at %s late.\n' "$command_at"
-  elif [[ -n $command_at && -z $answered ]] &&
-    (( $(date -u -d "$command_at" +%s) >= started - quota_answer_window )); then
+  if [[ -n $command_at && -z $(quota_row_from_comments "$command_at" <<<"$comments") ]]; then
     printf 'Still waiting for CodeRabbit to answer the quota check posted at %s.\n' "$command_at"
+  elif find_late_quota_answer "$pr" "$comments"; then
+    printf 'CodeRabbit answered the earlier quota check on PR #%s late.\n' "$late_quota_pr"
+    row=$late_quota_row
   else
     command=$(gh api -X POST "repos/$repo/issues/$pr/comments" -f body="$body") || return 1
     command_at=$(jq -r '.created_at // empty' <<<"$command")
+    # An empty cutoff would accept every old quota reply on the PR.
+    [[ -n $command_at ]] || return 1
   fi
-  quota_abandoned_check=''
-  # An empty cutoff would accept every old quota reply on the PR.
-  [[ -n $command_at ]] || return 1
 
-  deadline=$(( $(date -u -d "$command_at" +%s) + quota_answer_window ))
-  while :; do
+  [[ -n $row ]] || deadline=$(( $(date -u -d "$command_at" +%s) + quota_answer_window ))
+  while [[ -z $row ]]; do
     ((attempt += 1))
     if quota_check_cancel_requested; then
       printf '%s\n' "$command_at" >"$quota_check_cancelled_file"
+      quota_unanswered_checks+=("$pr"$'\t'"$command_at")
       printf 'Cancelled the quota check on PR #%s; the next check asks CodeRabbit again.\n' "$pr"
       return 1
     fi
     poll_wait_background_actions "$attempt"
     comments=$(issue_comments "$pr")
     row=$(quota_row_from_comments "$command_at" <<<"$comments")
-    if [[ -n $row ]]; then
-      IFS=$'\t' read -r quota_remaining response_at amount unit <<<"$row"
-      quota_expiry=0
-      if [[ $amount =~ ^[0-9]+$ ]] && (( amount > 0 )); then
-        quota_expiry=$(
-          date -u -d "$response_at + $amount $unit" +%s
-        )
-        quota_expiry=$((quota_expiry + $(review_window_safety_for "$unit")))
-      fi
-
-      if (( quota_remaining < 0 )); then
-        printf 'CodeRabbit reports reviews are available now.\n'
-      elif (( quota_remaining == 0 )); then
-        printf 'CodeRabbit reports no reviews currently available.\n'
-      else
-        printf 'CodeRabbit reports %s review(s) available.\n' "$quota_remaining"
-      fi
-      return 0
+    [[ -z $row ]] || break
+    if (( ${#quota_unanswered_checks[@]} )) && find_late_quota_answer "$pr" "$comments"; then
+      printf 'CodeRabbit answered the earlier quota check on PR #%s late.\n' "$late_quota_pr"
+      row=$late_quota_row
+      break
     fi
     now=$(date -u +%s)
-    (( now < deadline )) || break
+    if (( now >= deadline )); then
+      printf 'CodeRabbit did not answer the quota check within 30 minutes; asking again in two minutes.\n' >&2
+      quota_unanswered_checks+=("$pr"$'\t'"$command_at")
+      return 1
+    fi
     if (( !notified && now - started >= quota_delay_notice )); then
       notified=1
       printf 'CodeRabbit has not answered the quota check after five minutes; still waiting.\n' >&2
@@ -312,9 +325,24 @@ query_quota() {
     quota_poll_sleep
   done
 
-  printf 'CodeRabbit did not answer the quota check within 30 minutes; asking again in two minutes.\n' >&2
-  quota_abandoned_check=$command_at
-  return 1
+  # Older answers say nothing new.
+  quota_unanswered_checks=()
+  IFS=$'\t' read -r quota_remaining response_at amount unit <<<"$row"
+  quota_expiry=0
+  if [[ $amount =~ ^[0-9]+$ ]] && (( amount > 0 )); then
+    quota_expiry=$(
+      date -u -d "$response_at + $amount $unit" +%s
+    )
+    quota_expiry=$((quota_expiry + $(review_window_safety_for "$unit")))
+  fi
+
+  if (( quota_remaining < 0 )); then
+    printf 'CodeRabbit reports reviews are available now.\n'
+  elif (( quota_remaining == 0 )); then
+    printf 'CodeRabbit reports no reviews currently available.\n'
+  else
+    printf 'CodeRabbit reports %s review(s) available.\n' "$quota_remaining"
+  fi
 }
 
 coderabbit_commit_statuses() {

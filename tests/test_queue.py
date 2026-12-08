@@ -3463,18 +3463,53 @@ issue_comments() {
     [{user: {login: "D3SOX"}, body: $body, created_at: $asked},
      {user: {login: "coderabbitai[bot]"}, body: "Reviews are available now.", created_at: $now}]'
 }
-quota_abandoned_check=$asked
+quota_unanswered_checks=($'42\t'"$asked")
 query_quota 42 title 2>&1
-# Without that, an answered check is not reused.
-quota_abandoned_check=''
+# The answer is used once; the next check asks again.
 query_quota 42 title 2>&1 | grep posted
 ''')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(result.stdout.splitlines(), [
+            'Checking CodeRabbit quota on PR #42: title',
+            'CodeRabbit answered the earlier quota check on PR #42 late.',
+            'CodeRabbit reports reviews are available now.',
+            'posted',
+        ])
+
+    def test_late_answer_on_another_pr_ends_the_quota_check(self):
+        # OpenTubeX#4086: CodeRabbit answered a cancelled check 20 minutes
+        # late while the monitor waited for its check on OpenTubeX#4090.
+        result = self.run_shell(r'''
+poll_wait_background_actions() { :; }
+quota_poll_sleep() { echo slept >>"$state_root/polls"; }
+gh() { printf '{"created_at":"%s"}\n' "$(date -u +%FT%TZ)"; }
+desktop_notify() { :; }
+issue_comments() {
+  echo "$1" >>"$state_root/fetched"
+  if [[ $1 == 41 && -s $state_root/polls ]]; then
+    jq -n --arg now "$(date -u +%FT%TZ)" '[{user: {login: "coderabbitai[bot]"},
+      body: "More reviews will be available in 3 minutes.", created_at: $now}]'
+  else
+    echo '[]'
+  fi
+}
+quota_unanswered_checks=($'41\t'"$(date -u -d '20 minutes ago' +%FT%TZ)"
+  $'41\t'"$(date -u -d '2 hours ago' +%FT%TZ)")
+query_quota 42 title 2>&1
+echo "expires in $(( quota_expiry - $(date -u +%s) )) s, ${#quota_unanswered_checks[@]} left"
+sort "$state_root/fetched" | uniq -c | awk '{print $2 ": " $1}'
+''')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         lines = result.stdout.splitlines()
-        self.assertEqual(len(lines), 4, result.stdout)
-        self.assertEqual(lines[0], 'Checking CodeRabbit quota on PR #42: title')
-        self.assertRegex(lines[1], r'^CodeRabbit answered the quota check posted at .* late\.$')
-        self.assertEqual(lines[2:], ['CodeRabbit reports reviews are available now.', 'posted'])
+        self.assertEqual(lines[:3], [
+            'Checking CodeRabbit quota on PR #42: title',
+            'CodeRabbit answered the earlier quota check on PR #41 late.',
+            'CodeRabbit reports no reviews currently available.',
+        ])
+        self.assertRegex(lines[3], r'^expires in (23[0-9]|240) s, 0 left$')
+        # Before posting and at each of two polls, once per PR; the two-hour-old
+        # check is dropped.
+        self.assertEqual(lines[4:], ['41: 3', '42: 3'])
 
     def test_failed_or_cancelled_quota_check_waits_where_check_now_can_end_it(self):
         result = self.run_shell(r'''

@@ -70,8 +70,12 @@ quota_remaining=-1
 quota_expiry=0
 # CodeRabbit gets this long to answer a quota check before it is asked again.
 quota_answer_window=1800
-# The check this monitor stopped waiting for; a late answer still counts.
-quota_abandoned_check=''
+# Quota checks this monitor stopped waiting for, as "PR<TAB>posted-at" rows.
+# A late answer still counts while the check is younger than an hour.
+quota_unanswered_checks=()
+quota_late_answer_window=3600
+late_quota_row=''
+late_quota_pr=''
 quota_delay_notice=300
 quota_retry_delay=120
 # CodeRabbit can take over 30 minutes to act on a review request.
