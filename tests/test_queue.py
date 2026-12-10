@@ -1165,6 +1165,26 @@ wait_for_review_completion 1506 2026-09-23T07:43:46Z old-head title
         self.assertEqual(result.returncode, 4, result.stdout + result.stderr)
         self.assertIn('base or head changed', result.stdout)
 
+    def test_legacy_review_failed_status_ends_completion_wait(self):
+        # OpenTubeX#4186: CodeRabbit ended the review with a successful legacy
+        # status "Review failed" and no reason, and the watcher waited two hours.
+        result = self.run_shell(r'''
+poll_wait_background_actions() { :; }
+desktop_notify() { :; }
+gh() {
+  case "$*" in
+    *'/check-runs'*) echo '{"check_runs":[]}' ;;
+    *'/status') echo '{"statuses":[{"context":"CodeRabbit","state":"success","created_at":"2026-12-10T17:16:23Z","description":"Review failed"}]}' ;;
+    *'/comments?'*) echo '[[]]' ;;
+    *) return 99 ;;
+  esac
+}
+sleep() { echo 'Still waiting after the failed review' >&2; exit 99; }
+wait_for_review_completion 4186 2026-12-10T17:02:23Z 8c93e7d1 title
+''')
+        self.assertEqual(result.returncode, 4, result.stdout + result.stderr)
+        self.assertIn('did not complete PR #4186: Review failed. Rechecking the queue.', result.stdout)
+
     def test_file_limit_reply_skips_the_head_without_counting_a_review(self):
         # OpenTubeX#3325: CodeRabbit refused the file limit only in a reply, so
         # the head was requested again every ten minutes and counted as a review.

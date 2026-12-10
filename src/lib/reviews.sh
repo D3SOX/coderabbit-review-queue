@@ -522,7 +522,8 @@ wait_for_review_completion() {
         | if .description == "Review completed" then "completed"
           elif .description == "Review rate limited" then "limited"
           elif ((.description // "") | final_skip) then .description
-          elif ((.description // "") | startswith("Review failed:")) then .description
+          # Legacy statuses say only "Review failed", even with state success.
+          elif ((.description // "") | startswith("Review failed")) then .description
           elif .description == "Review skipped" then .description
           else "waiting"
           end
@@ -543,8 +544,8 @@ wait_for_review_completion() {
       skip_head "$pr" "$head_sha" "$title" "$result"
       return 3
     fi
-    if [[ $result == "Review failed:"* ]]; then
-      printf 'CodeRabbit did not complete PR #%s: %s Rechecking the queue.\n' "$pr" "$result"
+    if [[ $result == "Review failed"* ]]; then
+      printf 'CodeRabbit did not complete PR #%s: %s. Rechecking the queue.\n' "$pr" "${result%.}"
       return 4
     fi
     if [[ $result == completed ]]; then
