@@ -25,7 +25,8 @@ requests.
   PR heads that CodeRabbit refuses to review, such as oversized PRs, are
   skipped rather than blocking the queue.
 - Can wait for other review bots, per repository. A PR then waits while a bot's
-  check run is still running on its head, while Codex has not finished
+  check run is still running on its head or on a commit pushed before it
+  (for up to an hour after the check started), while Codex has not finished
   reviewing it, or while any reviewer other than CodeRabbit has an unresolved
   thread. Codex gets 15 minutes after a push to start, so a bot that skips a
   head does not hold the queue. Once Codex ignores a head that long, no PR

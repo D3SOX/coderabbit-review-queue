@@ -65,6 +65,25 @@ query($owner: String!, $name: String!, $endCursor: String) {
             }
           }
         }
+        # Bots keep reviewing a commit after a newer push.
+        recentCommits: commits(last: 5) {
+          nodes {
+            commit {
+              oid
+              statusCheckRollup {
+                contexts(first: 100) {
+                  nodes {
+                    ... on CheckRun {
+                      status
+                      startedAt
+                      checkSuite { app { slug } }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
         comments(last: 50) {
           nodes {
             author {
@@ -331,8 +350,9 @@ codex_off_since() {
 
 # Prints "PR, reason another bot is still reviewing the head or -, cache key"
 # per PR. A bot may not start on a new head (quota, no automatic review), so
-# Codex gets 15 minutes to start and running bots one hour to finish. A Codex
-# that stopped reviewing the repository is not waited for.
+# Codex gets 15 minutes to start and running bots one hour to finish. A bot
+# that started on an earlier commit before a push still counts. A Codex that
+# stopped reviewing the repository is not waited for.
 other_bot_activity() {
   local state codex_off=false
   state=$(cat)
@@ -352,7 +372,14 @@ other_bot_activity() {
     | ([$incomplete[]
         | select((.checkSuite.app.slug // "") | IN("", "github-actions", "coderabbitai") | not)
         | select(.checkSuite.app.slug != "github-advanced-security" or $codeql_running)
-        | .checkSuite.app.slug] | unique) as $running
+        | .checkSuite.app.slug]
+       + [.recentCommits.nodes[]?.commit | select(.oid != $pr.headRefOid)
+        | .statusCheckRollup.contexts.nodes[]?
+        | select((.status // "COMPLETED") != "COMPLETED" and .startedAt != null)
+        | select($now - (.startedAt | fromdateiso8601) < 3600)
+        | .checkSuite.app.slug // ""
+        | select(IN("", "github-actions", "coderabbitai", "github-advanced-security") | not)]
+       | unique) as $running
     | codex_review_state as $codex
     # Codex reacts 👍 once its reviews finish without findings, but can leave
     # its summary on "running".

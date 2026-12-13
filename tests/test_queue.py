@@ -1427,7 +1427,7 @@ defer_recent_review_request 2524 head Title || echo 'not deferred'
     def test_waiting_for_other_bots_holds_prs_until_they_are_done(self):
         now = datetime.now(timezone.utc)
 
-        def pr(number, minutes_ago, checks=(), codex=None, thumbs_up_after=None):
+        def pr(number, minutes_ago, checks=(), codex=None, thumbs_up_after=None, earlier=()):
             node = self.pr(number, head=f'head-{number}')
             committed = (now - timedelta(minutes=minutes_ago)).strftime('%Y-%m-%dT%H:%M:%SZ')
             commit = node['commits']['nodes'][0]['commit']
@@ -1438,6 +1438,14 @@ defer_recent_review_request 2524 head Title || echo 'not deferred'
                 for slug, name, status, *rest in checks
                 for workflow in [rest[0] if rest else None]
             ]
+            # (commit, app, status, minutes since the check started)
+            node['recentCommits'] = {'nodes': [
+                {'commit': {'oid': oid, 'statusCheckRollup': {'contexts': {'nodes': [
+                    {}, {'status': status, 'checkSuite': {'app': {'slug': slug}},
+                         'startedAt': (now - timedelta(minutes=started)).strftime(
+                             '%Y-%m-%dT%H:%M:%SZ')}]}}}}
+                for oid, slug, status, started in earlier
+            ]}
             if codex:
                 commit_sha, status = codex
                 state = json.dumps({'code_review': {
@@ -1480,6 +1488,14 @@ defer_recent_review_request 2524 head Title || echo 'not deferred'
                               ('github-actions', 'e2e', 'IN_PROGRESS', 'E2E Tests')]),
             pr(15, 5, checks=[('github-advanced-security', 'CodeQL', 'QUEUED'),
                               ('github-actions', 'Analyze', 'IN_PROGRESS', 'CodeQL')]),
+            # OpenTubeX#4248: cubic started on the previous commit seconds
+            # before a push and kept reviewing it.
+            pr(16, 1, earlier=[('old', 'cubic-dev-ai', 'IN_PROGRESS', 2),
+                               ('old', 'greptile-apps', 'COMPLETED', 2),
+                               ('older', 'github-actions', 'IN_PROGRESS', 3)]),
+            pr(17, 5, earlier=[('old', 'cubic-dev-ai', 'IN_PROGRESS', 70),
+                               ('old', 'github-advanced-security', 'QUEUED', 6),
+                               ('head-17', 'sourcery-ai', 'IN_PROGRESS', 5)]),
         ]
         # (opener, resolved, author type of the latest comment)
         threads = {
@@ -1540,10 +1556,10 @@ cat "$state_root/gh-calls"
             part.splitlines() for part in result.stdout.split('---\n'))
         # Off by default: every PR is queued.
         self.assertEqual(sorted(disabled), sorted(
-            [f'queued {n}' for n in range(1, 16)] + ['deferred 0']))
+            [f'queued {n}' for n in range(1, 18)] + ['deferred 0']))
         self.assertEqual(sorted(line for line in enabled if line.startswith('queued')),
-                         ['queued 11', 'queued 12', 'queued 14', 'queued 3', 'queued 5', 'queued 6',
-                          'queued 7'])
+                         ['queued 11', 'queued 12', 'queued 14', 'queued 17', 'queued 3', 'queued 5',
+                          'queued 6', 'queued 7'])
         self.assertEqual(sorted(line for line in enabled if line.startswith('held')), sorted([
             'held 1: sourcery-ai still reviewing',
             'held 2: Codex has not reviewed this head yet',
@@ -1551,13 +1567,15 @@ cat "$state_root/gh-calls"
             'held 8: Codex still reviewing',
             'held 13: Codex still reviewing',
             'held 15: github-advanced-security still reviewing',
+            'held 16: cubic-dev-ai still reviewing',
             'held 9: 2 unresolved threads from revix-ai-review, answered but not resolved',
             'held 10: 2 unresolved threads from cubic-dev-ai, revix-ai-review '
             '(1 answered but not resolved)',
         ]))
-        self.assertIn('deferred 8', enabled)
+        self.assertIn('deferred 9', enabled)
         # Threads are only fetched for PRs no bot is still reviewing.
-        self.assertEqual(first_calls, ['gh 10', 'gh 11', 'gh 12', 'gh 14', 'gh 3', 'gh 4', 'gh 5', 'gh 6', 'gh 7', 'gh 9'])
+        self.assertEqual(first_calls, ['gh 10', 'gh 11', 'gh 12', 'gh 14', 'gh 17', 'gh 3', 'gh 4',
+                                       'gh 5', 'gh 6', 'gh 7', 'gh 9'])
         self.assertEqual(cached_calls, [])
         self.assertEqual(new_review_calls, ['gh 5'])
 
