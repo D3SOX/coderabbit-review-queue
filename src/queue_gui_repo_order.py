@@ -119,8 +119,10 @@ class RepoOrderMixin:
             return
         self.repo_combo.blockSignals(True)
         self.repo_combo.clear()
-        for repo in repos:
-            self.repo_combo.addItem(self.repo_icons.icon(repo), repo)
+        self.repo_combo.addItems(repos)
+        # Restores the running badges and tooltips the cleared items had.
+        for index in range(self.repo_combo.count()):
+            self.set_repo_item_icon(index)
         index = self.repo_combo.findText(selected)
         if index >= 0:
             self.repo_combo.setCurrentIndex(index)

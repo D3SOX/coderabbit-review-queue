@@ -9,6 +9,7 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QDialog
 
 import queue_gui_common
@@ -59,6 +60,7 @@ class RepoOrderTests(unittest.TestCase):
             window.repo_combo.addItems(["a/one", "a/two", "a/three"])
             window.repo_combo.setCurrentIndex(1)
             window.repo_combo.blockSignals(False)
+            window.running_repos = {"a/one"}
             save_order(["gone/repo", "a/one"])
 
             def accept(dialog):
@@ -74,6 +76,12 @@ class RepoOrderTests(unittest.TestCase):
             self.assertEqual(window.listed_repos(), ["a/three", "a/one", "a/two"])
             self.assertEqual(window.selected_repo(), "a/two")
             self.assertEqual(saved_order(), ["a/three", "a/one", "a/two", "gone/repo"])
+            # The running badge stays on its project.
+            icon = lambda index: window.repo_combo.itemIcon(index).pixmap(64, 64).toImage()
+            self.assertEqual(icon(1), window.repo_display_icon("a/one").pixmap(64, 64).toImage())
+            self.assertNotEqual(icon(1), window.repo_icons.icon("a/one").pixmap(64, 64).toImage())
+            self.assertEqual(window.repo_combo.itemData(1, Qt.ToolTipRole), "Monitor running")
+            self.assertIsNone(window.repo_combo.itemData(0, Qt.ToolTipRole))
             window.update_tray_project_menu()
             self.assertEqual([a.text() for a in window.tray_project_menu.actions()],
                              ["a/three", "a/one", "a/two"])
