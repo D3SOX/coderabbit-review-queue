@@ -2176,6 +2176,20 @@ wc -l <"$calls"
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.splitlines()[-1], '1')
 
+    def test_snapshot_older_than_the_last_finished_review_is_fetched_again(self):
+        result = self.run_shell(r'''
+calls="$state_root/calls"
+snapshot_remote() { echo called >>"$calls"; printf '{"value":1}\n'; }
+snapshot 30
+touch -d '5 seconds ago' "$snapshot_cache_file"
+write_review_completion 42 head 'Finished PR'
+snapshot 30
+snapshot 30
+wc -l <"$calls"
+''')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines()[-1], '2')
+
     def test_monitor_state_records_reviewing_pr(self):
         result = self.run_shell(r'''
 write_monitor_state reviewing 42 'fix the queue' 0

@@ -140,7 +140,9 @@ snapshot() {
   if [[ -f $snapshot_cache_file ]]; then
     now=$(date +%s)
     modified=$(stat -c %Y "$snapshot_cache_file" 2>/dev/null || printf '0')
-    if (( max_age > 0 && now - modified <= max_age )); then
+    # A snapshot from before the last finished review misses its result.
+    if (( max_age > 0 && now - modified <= max_age )) &&
+      [[ ! $review_completion_file -nt $snapshot_cache_file ]]; then
       cat "$snapshot_cache_file"
       exec {snapshot_lock_fd}>&-
       return 0
