@@ -2575,6 +2575,21 @@ show_status 0
         self.assertIn('Finished CodeRabbit reviews:\n  #1535 Finished PR', result.stdout)
         self.assertIn('Review completed; syncing details', result.stdout)
 
+    def test_reviews_without_approval_or_open_feedback_are_finished(self):
+        prs = [self.pr(number, description='Review completed') for number in (257, 238)]
+        result = self.run_shell(r'''
+status_quota_available() { :; }
+snapshot() { cat; }
+unresolved_coderabbit_rows() { :; }
+write_review_completion 257 head 'Finished PR'
+show_status 0
+''', {'data': {'repository': {'pullRequests': {'nodes': prs}}}})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn('syncing details', result.stdout)
+        for number in (257, 238):
+            self.assertRegex(result.stdout, rf'  #{number} .*\n    Result: Reviewed; no open feedback\n'
+                                            r'(    Checks: .*\n)?    Agent task: —')
+
     def test_manual_delegation_retries_previously_routed_threads(self):
         result = self.run_shell(r'''
 printf 'thread-1\n' >"$routed_threads_file"

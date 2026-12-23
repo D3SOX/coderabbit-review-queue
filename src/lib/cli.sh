@@ -7,6 +7,7 @@ show_status() {
   local finished=''
   local -a active=()
   local -a approved=()
+  local -a clean=()
   local -A active_prs=()
   local -A unresolved_prs=()
   local -A finished_prs=()
@@ -64,6 +65,8 @@ show_status() {
       finished_prs[$pr]=1
       task_progress=$(agent_task_progress "$branch_name" "$head_sha")
       add_finished "$pr" "$title" "$count unresolved" "$task_progress"
+    else
+      clean+=("$pr"$'\t'"$title")
     fi
   done < <(reviewed_rows <<<"$state")
 
@@ -140,6 +143,16 @@ show_status() {
   done
   rm -rf "$progress_dir"
 
+  # CodeRabbit does not approve every clean review. Those PRs skip the slow
+  # agent task lookup, as nothing is left for the agent to do.
+  for row in "${clean[@]}"; do
+    IFS=$'\t' read -r pr title <<<"$row"
+    [[ -z ${finished_prs[$pr]:-} ]] || continue
+    finished_prs[$pr]=1
+    add_finished "$pr" "$title" 'Reviewed; no open feedback' —
+  done
+
+  # The review finished, but the snapshot does not show it yet.
   if [[ -s $review_completion_file ]]; then
     IFS=$'\t' read -r completed_pr completed_head completed_title \
       <"$review_completion_file"
