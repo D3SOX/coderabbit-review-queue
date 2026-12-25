@@ -709,7 +709,7 @@ printf '4\n9\n' >"$queue_order_file"
 # PR 2 was reviewed by the queue at reviewed-head; it was never delegated.
 record_review_request 2 reviewed-head 123
 stale_rows() { printf '4\tnow\tbranch\thead-4\tTitle\t-\n9\tnow\tbranch\thead-9\tTitle\t-\n2\tnow\tbranch\tnew-head\tTitle\t-\n'; }
-agent_review_decision_pending() { [[ $1 == 2$'\t'* ]]; }
+agent_review_decision_pending() { [[ $1 == 2 ]]; }
 load_stale_rows '{}' 1
 printf '%s\n' "${stale[@]}" | cut -f1 | paste -sd ' '
 [[ $(<"$requeued_heads_file") == 2$'\t'reviewed-head$'\t'0 ]] || exit 99
@@ -3073,6 +3073,43 @@ ls "$state_root" | grep -c task-progress || true
         )
         self.assertEqual(result.stdout.splitlines()[-1], '0')
 
+    def test_agent_tasks_of_all_finished_reviews_are_looked_up_at_once(self):
+        # One lookup can take 45 seconds; in sequence they exceeded the web page's limit.
+        result = self.run_shell(r'''
+printf '43\n44\n' >"$delegated_prs_file"
+snapshot() { printf '%s\n' '{"data":{"repository":{"pullRequests":{"nodes":[
+  {"number":42,"title":"unresolved","headRefName":"a","headRefOid":"aaa"},
+  {"number":43,"title":"running","headRefName":"b","headRefOid":"bbb"},
+  {"number":44,"title":"idle","headRefName":"c","headRefOid":"ccc"},
+  {"number":45,"title":"approved","headRefName":"d","headRefOid":"ddd"}]}}}}'; }
+status_quota_available() { :; }
+load_stale_rows() { stale=(); }
+active_review_rows() { :; }
+approved_review_rows() { printf '45\tapproved\n'; }
+reviewed_rows() { printf '42\ta\taaa\tunresolved\n'; }
+unresolved_coderabbit_rows() { [[ $1 != 42 ]] || printf 'thread-1\tfile\t1\tfalse\n'; }
+agent_task_progress() {
+  local attempt
+  : >"$state_root/started-$1"
+  for attempt in {1..30}; do
+    [[ -e $state_root/started-a && -e $state_root/started-b &&
+      -e $state_root/started-c && -e $state_root/started-d ]] && break
+    sleep 0.1
+  done
+  (( attempt < 30 )) || { echo 'Looked up alone'; return; }
+  if [[ $1 == b ]]; then echo 'Codex Running'; else echo 'Codex Idle'; fi
+}
+show_status 60
+''')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(
+            '  #42 unresolved\n    Result: 1 unresolved\n    Agent task: Codex Idle\n'
+            '  #43 running\n    Result: Feedback resolved; agent running\n    Agent task: Codex Running\n'
+            '  #44 idle\n    Result: Agent completed review\n    Agent task: Codex Idle\n'
+            '  #45 approved\n    Result: Approved\n    Agent task: Codex Idle',
+            result.stdout,
+        )
+
     def test_approved_pr_under_review_again_shows_only_in_the_queue(self):
         result = self.run_shell(r'''
 snapshot() { printf '%s\n' '{"data":{"repository":{"pullRequests":{"nodes":[
@@ -4625,15 +4662,15 @@ task_state='Codex Running'
 load_stale_rows "$state" 1
 printf 'running=%s deferred=%s\n' "${#stale[@]}" "$deferred_review_count"
 task_state='Remote agent host unavailable (desktop)'
-agent_review_decision_cache=()
+agent_progress_cache=()
 load_stale_rows "$state" 1
 printf 'unavailable=%s deferred=%s\n' "${#stale[@]}" "$deferred_review_count"
 task_state='Remote agent status timed out (desktop)'
-agent_review_decision_cache=()
+agent_progress_cache=()
 load_stale_rows "$state" 1
 printf 'timeout=%s deferred=%s\n' "${#stale[@]}" "$deferred_review_count"
 task_state='Codex Idle'
-agent_review_decision_cache=()
+agent_progress_cache=()
 load_stale_rows "$state" 1
 printf 'idle=%s deferred=%s\n' "${#stale[@]}" "$deferred_review_count"
 ''', {'data': {'repository': {'pullRequests': {'nodes': [self.pr(42)]}}}})
@@ -4654,7 +4691,7 @@ task_state='Codex Running'
 load_stale_rows "$state" 1
 printf 'running=%s deferred=%s\n' "${#stale[@]}" "$deferred_review_count"
 task_state='Codex Idle'
-agent_review_decision_cache=()
+agent_progress_cache=()
 load_stale_rows "$state" 1
 printf 'idle=%s deferred=%s\n' "${#stale[@]}" "$deferred_review_count"
 ''', {'data': {'repository': {'pullRequests': {'nodes': [self.pr(42)]}}}})

@@ -202,3 +202,27 @@ agent_task_progress() {
     esac
   fi
 }
+
+# Reads "PR<TAB>branch<TAB>head" lines and stores each task's progress in
+# agent_progress_cache under "PR:head". One lookup scans all agent sessions,
+# possibly on a busy agent host, and can take its whole timeout, so they run in
+# parallel.
+cache_agent_progress() {
+  local pr branch_name head_sha key progress_dir=''
+  local -a keys=() lookups=()
+  while IFS=$'\t' read -r pr branch_name head_sha; do
+    key="$pr:$head_sha"
+    [[ -n $head_sha && -z ${agent_progress_cache[$key]+present} ]] || continue
+    [[ -n $progress_dir ]] || progress_dir=$(mktemp -d "$state_root/task-progress.XXXXXX")
+    agent_progress_cache[$key]=''
+    agent_task_progress "$branch_name" "$head_sha" >"$progress_dir/$key" &
+    keys+=("$key")
+    lookups+=("$!")
+  done
+  (( ${#lookups[@]} )) || return 0
+  wait "${lookups[@]}" || true
+  for key in "${keys[@]}"; do
+    agent_progress_cache[$key]=$(<"$progress_dir/$key")
+  done
+  rm -rf -- "$progress_dir"
+}

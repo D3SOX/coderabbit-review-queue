@@ -2,12 +2,15 @@
 
 show_status() {
   local snapshot_max_age=${1:-10}
-  local state expiry now row pr branch_name head_sha title count task_progress review_mode
+  local state expiry now row pr branch_name head_sha title count task_progress review_mode key
   local completed_pr completed_head completed_title result
   local finished=''
   local -a active=()
   local -a approved=()
   local -a clean=()
+  # "PR:head<TAB>result<TAB>title" of finished PRs that have an agent task.
+  local -a with_task=()
+  local -a lookups=()
   local -A active_prs=()
   local -A unresolved_prs=()
   local -A finished_prs=()
@@ -63,8 +66,8 @@ show_status() {
     if (( count > 0 )); then
       unresolved_prs[$pr]=1
       finished_prs[$pr]=1
-      task_progress=$(agent_task_progress "$branch_name" "$head_sha")
-      add_finished "$pr" "$title" "$count unresolved" "$task_progress"
+      lookups+=("$pr"$'\t'"$branch_name"$'\t'"$head_sha")
+      with_task+=("$pr:$head_sha"$'\t'"$count unresolved"$'\t'"$title")
     else
       clean+=("$pr"$'\t'"$title")
     fi
@@ -93,7 +96,6 @@ show_status() {
         [[ -n ${queued_prs[$pr]:-} ]]; then
         continue
       fi
-      task_progress=$(agent_task_progress "$branch_name" "$head_sha")
       # A delegated review remains completed for this PR even after the agent
       # pushes a new head and becomes idle. Otherwise the new head looks like
       # an unreviewed PR and is incorrectly put back into the review queue.
@@ -103,22 +105,15 @@ show_status() {
         result="$count unresolved"
       elif [[ -n ${approved_prs[$pr]:-} ]]; then
         result=Approved
-      elif [[ $task_progress == *Running* ]]; then
-        result='Feedback resolved; agent running'
-      elif [[ $task_progress == *Idle* ]]; then
-        result='Agent completed review'
       else
-        result='Feedback resolved; agent status unknown'
+        result=resolved
       fi
-      add_finished "$pr" "$title" "$result" "$task_progress"
+      lookups+=("$pr"$'\t'"$branch_name"$'\t'"$head_sha")
+      with_task+=("$pr:$head_sha"$'\t'"$result"$'\t'"$title")
     done <"$delegated_prs_file"
   fi
 
-  # PRs approved without delegation still have agent tasks. Each lookup scans
-  # agent sessions or asks the agent host, so run them in parallel.
-  local progress_dir
-  local -a approved_left=() lookups=()
-  progress_dir=$(mktemp -d "$state_root/task-progress.XXXXXX")
+  # PRs approved without delegation still have agent tasks.
   for row in "${approved[@]}"; do
     IFS=$'\t' read -r pr title <<<"$row"
     [[ -z ${unresolved_prs[$pr]:-} ]] || continue
@@ -127,21 +122,26 @@ show_status() {
     [[ -z ${active_prs[$pr]:-} && -z ${queued_prs[$pr]:-} ]] || continue
     unresolved_prs[$pr]=1
     finished_prs[$pr]=1
-    approved_left+=("$row")
     IFS=$'\t' read -r branch_name head_sha <<<"$(jq -r --argjson pr "$pr" '
       .data.repository.pullRequests.nodes[] | select(.number == $pr)
       | [.headRefName, .headRefOid] | @tsv' <<<"$state")"
-    [[ -n ${branch_name:-} ]] || continue
-    agent_task_progress "$branch_name" "$head_sha" >"$progress_dir/$pr" &
-    lookups+=("$!")
+    [[ -z ${branch_name:-} ]] || lookups+=("$pr"$'\t'"$branch_name"$'\t'"$head_sha")
+    with_task+=("$pr:$head_sha"$'\t'Approved$'\t'"$title")
   done
-  (( ${#lookups[@]} == 0 )) || wait "${lookups[@]}" || true
-  for row in "${approved_left[@]}"; do
-    IFS=$'\t' read -r pr title <<<"$row"
-    task_progress=$(cat "$progress_dir/$pr" 2>/dev/null || true)
-    add_finished "$pr" "$title" Approved "${task_progress:-—}"
+
+  (( ${#lookups[@]} == 0 )) || cache_agent_progress < <(printf '%s\n' "${lookups[@]}")
+  for row in "${with_task[@]}"; do
+    IFS=$'\t' read -r key result title <<<"$row"
+    task_progress=${agent_progress_cache[$key]:-—}
+    if [[ $result == resolved ]]; then
+      case $task_progress in
+        *Running*) result='Feedback resolved; agent running' ;;
+        *Idle*) result='Agent completed review' ;;
+        *) result='Feedback resolved; agent status unknown' ;;
+      esac
+    fi
+    add_finished "${key%%:*}" "$title" "$result" "$task_progress"
   done
-  rm -rf "$progress_dir"
 
   # CodeRabbit does not approve every clean review. Those PRs skip the slow
   # agent task lookup, as nothing is left for the agent to do.

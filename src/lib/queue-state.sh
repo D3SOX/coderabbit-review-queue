@@ -694,8 +694,8 @@ write_requeued_head() {
 load_stale_rows() {
   local state=$1
   local defer_agent_decisions=${2:-0}
-  local row pr head_sha completed_key
-  local -a candidates=()
+  local row pr branch_name head_sha completed_key
+  local -a rows=() candidates=()
 
   deferred_review_count=0
   stale=()
@@ -720,7 +720,21 @@ load_stale_rows() {
       -n ${review_watchers[$completed_key]+present} ]]; then
       continue
     fi
-    if (( defer_agent_decisions )) && agent_review_decision_pending "$row"; then
+    rows+=("$row")
+  done < <(stale_rows <<<"$state")
+
+  if (( defer_agent_decisions )); then
+    cache_agent_progress < <(
+      for row in "${rows[@]}"; do
+        IFS=$'\t' read -r pr _updated_at branch_name head_sha _title _limit_at <<<"$row"
+        ! agent_decides_review "$pr" || printf '%s\t%s\t%s\n' "$pr" "$branch_name" "$head_sha"
+      done
+    )
+  fi
+
+  for row in "${rows[@]}"; do
+    IFS=$'\t' read -r pr _updated_at _branch_name head_sha _title _limit_at <<<"$row"
+    if (( defer_agent_decisions )) && agent_review_decision_pending "$pr" "$head_sha"; then
       ((deferred_review_count+=1))
       continue
     fi
@@ -737,7 +751,7 @@ load_stale_rows() {
       fi
     fi
     candidates+=("$row")
-  done < <(stale_rows <<<"$state")
+  done
 
   (( ${#candidates[@]} )) || return 0
   local -A rows_by_pr=()
@@ -789,19 +803,21 @@ place_queue_rows() {
   jq -r '.queue[]' <<<"$result"
 }
 
-agent_review_decision_pending() {
-  local row=$1 pr branch_name head_sha key progress mode
+# The agent of a delegated PR decides whether it needs another review.
+agent_decides_review() {
+  local pr=$1 mode
   auto_merge_enabled || return 1
   mode=$(merge_after_delegation_mode)
   [[ $mode == agent || $mode == 0 ]] || return 1
-  IFS=$'\t' read -r pr _updated_at branch_name head_sha _title _limit_at <<<"$row"
   [[ -f $delegated_prs_file ]] &&
-    rg -q --fixed-strings --line-regexp "$pr" "$delegated_prs_file" || return 1
-  key="$pr:$head_sha"
-  if [[ -z ${agent_review_decision_cache[$key]+present} ]]; then
-    agent_review_decision_cache[$key]=$(agent_task_progress "$branch_name" "$head_sha")
-  fi
-  progress=${agent_review_decision_cache[$key]}
+    rg -q --fixed-strings --line-regexp "$pr" "$delegated_prs_file"
+}
+
+# Needs the PR's progress from cache_agent_progress.
+agent_review_decision_pending() {
+  local pr=$1 head_sha=$2 progress
+  agent_decides_review "$pr" || return 1
+  progress=${agent_progress_cache["$pr:$head_sha"]:-}
   [[ $progress == *Running* || $progress == 'Remote agent host unavailable'* ||
     $progress == 'Remote agent status '* ]]
 }
