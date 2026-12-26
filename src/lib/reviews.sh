@@ -382,7 +382,15 @@ wait_for_acceptance() {
         --arg head "$head_sha" \
         --slurpfile statuses <(printf '%s\n' "$statuses") '
         include "coderabbit-limits";
-        if (
+        include "coderabbit-checks";
+        ([
+          .[]
+          | select(.user.login == "coderabbitai[bot]" and .created_at >= $since)
+          | .body | final_skip_reply | values
+        ] | last) as $skip
+        | if $skip != null then
+          $skip
+        elif (
           any(
             .[];
             .user.login == "coderabbitai[bot]"
@@ -439,6 +447,10 @@ wait_for_acceptance() {
         end
       ' <<<"$comments"
     )
+    if [[ $result == "Review skipped:"* ]]; then
+      skip_head "$pr" "$head_sha" "$title" "$result"
+      return 3
+    fi
     if [[ $result == accepted ]]; then
       printf 'CodeRabbit accepted PR #%s.\n' "$pr"
       return 0
@@ -615,9 +627,10 @@ wait_for_review_completion() {
         include "coderabbit-checks";
         [ .[][]
           | select(.user.login == "coderabbitai[bot]"
-              and .created_at >= $since
-              and (.body | contains("Action not completed")))
-          | {at: .created_at, reason: ((.body | split("</summary>") | .[1] // "") | gsub("<[^>]*>"; "") | split("\n") | map(gsub("^\\s+|\\s+$"; "") | select(length > 0)) | first // "CodeRabbit could not complete the action.")}
+              and .created_at >= $since)
+          | (.body | final_skip_reply) as $skip
+          | select($skip != null or (.body | contains("Action not completed")))
+          | {at: .created_at, reason: ($skip // (.body | split("</summary>") | .[1] // "") | gsub("<[^>]*>"; "") | split("\n") | map(gsub("^\\s+|\\s+$"; "") | select(length > 0)) | first // "CodeRabbit could not complete the action.")}
         ] | sort_by(.at) | last | .reason // empty
         | if final_skip then "final\t" + . else . end
       ' <<<"$comments")

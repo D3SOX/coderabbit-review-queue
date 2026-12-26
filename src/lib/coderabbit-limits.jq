@@ -1,5 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
+# CodeRabbit's PR summary after it refused a PR with too many files. Although
+# waiting does not help, it carries the "rate limited by coderabbit.ai" marker.
+def file_limit_summary:
+  test("This PR contains [0-9]+ files, which is [0-9]+ over the limit of [0-9]+");
+
 # CodeRabbit has worded its rate-limit replies in several ways: "rate limited
 # by coderabbit.ai", "More reviews will be available in N minutes", "Next review
 # available in: **N minutes**", and under its Fair Usage Limits Policy "You're
@@ -10,7 +15,8 @@
 # messages per hour. Please wait **13 minutes and 24 seconds** before sending
 # another message."
 def rate_limit_reply:
-  test("rate limited by coderabbit\\.ai|currently rate limited|(more reviews|next review) will be available in|next included review available in|exceeded the limit for the number of chat messages"; "i");
+  test("rate limited by coderabbit\\.ai|currently rate limited|(more reviews|next review) will be available in|next included review available in|exceeded the limit for the number of chat messages"; "i")
+  and (file_limit_summary | not);
 
 # {amount, unit} of the wait a rate-limit reply names, or null.
 def rate_limit_timer:

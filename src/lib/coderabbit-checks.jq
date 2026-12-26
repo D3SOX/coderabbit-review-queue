@@ -9,6 +9,17 @@ def final_skip_pattern:
 
 def final_skip: test("^" + final_skip_pattern);
 
+# The final skip a reply to the review command starts with, or null. The reply
+# is only that sentence, or wraps it in an "Action not completed" block.
+def final_skip_reply:
+  if test(final_skip_pattern) then
+    [gsub("<summary>[^<]*</summary>|<[^>]*>"; "") | split("\n")[]
+      | gsub("^\\s+|\\s+$"; "") | select(length > 0)]
+    | first // ""
+    | [capture("^(?<reason>" + final_skip_pattern + ")").reason]
+    | first // null
+  else null end;
+
 # Convert CodeRabbit's GitHub Checks API entries to the status-context shape
 # used by the queue. Leave other apps and legacy statuses untouched.
 def coderabbit_check_context:
@@ -72,5 +83,5 @@ def head_reviewed:
       and (.body | test("between [0-9a-f]+ and " + $pr.headRefOid))
       # While a review runs, the summary already names the range it reviews.
       and (.body | contains("Currently processing new changes in this PR") | not)
-      and ((.body | rate_limit_reply) | not)
+      and (.body | (rate_limit_reply or file_limit_summary) | not)
     );

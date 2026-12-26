@@ -739,6 +739,10 @@ while true; do
       remember_shared_expiry "$(latest_expiry "$state")"
       continue
     fi
+    if (( acceptance_status == 3 )); then
+      clear_review_request "$pr" "$head_sha"
+      continue
+    fi
     # Keep the request guard: CodeRabbit may still accept it late.
     sleep "$quota_retry_delay"
     continue

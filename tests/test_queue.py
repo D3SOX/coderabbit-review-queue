@@ -1215,6 +1215,97 @@ exit "$status"
         self.assertIn('Skipping PR #3325: Review skipped: 101 files exceed the limit of 100.', result.stdout)
         self.assertEqual(result.stdout.split()[-2:], ['skipped', 'newer'])
 
+    # OpenTubeX#4831: CodeRabbit marks its summary as rate limited when it
+    # refuses the number of files, and replies with only the reason.
+    FILE_LIMIT_SUMMARY = (
+        '<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n'
+        '<!-- This is an auto-generated comment: rate limited by coderabbit.ai -->\n\n'
+        '> [!IMPORTANT]\n> ## Review skipped\n> \n> Too many files!\n> \n'
+        '> This PR contains 348 files, which is 198 over the limit of 150.\n> \n'
+        '> Reviewing files that changed from the base of the PR and between fc35f8 and c9b50c.\n\n'
+        '<!-- end of auto-generated comment: rate limited by coderabbit.ai -->')
+    PLAIN_SKIP_REPLY = ('<!-- coderabbit-ai-generated:v1 -->\n\n'
+                        '<!-- This is an auto-generated reply by CodeRabbit -->\nReview skipped: ')
+
+    def test_file_limit_marked_as_rate_limit_is_requested_only_once(self):
+        pr = self.pr(4831, head='c9b50c')
+        pr['comments']['nodes'] = [{'author': {'login': 'coderabbitai'}, 'body': self.FILE_LIMIT_SUMMARY,
+                                    'updatedAt': '2026-12-26T16:42:13Z'}]
+        comments = [{'user': {'login': 'coderabbitai[bot]'}, 'created_at': created,
+                     'updated_at': updated, 'body': body} for created, updated, body in [
+            ('2026-12-26T03:49:13Z', '2026-12-26T16:42:13Z', self.FILE_LIMIT_SUMMARY),
+            ('2026-12-26T16:42:15Z', '2026-12-26T16:42:15Z',
+             self.PLAIN_SKIP_REPLY + '348 files exceed the limit of 150.')]]
+        result = self.run_shell(r"""
+input=$(cat)
+claim_monitor() { :; }
+cleanup_monitor() { :; }
+monitor_snapshot() { jq -c .state <<<"$input"; }
+route_all_unresolved_async() { :; }
+process_approval_actions_async() { :; }
+process_thread_archives_async() { :; }
+poll_wait_background_actions() { :; }
+desktop_notify() { :; }
+wait_until() { :; }
+query_quota() { quota_remaining=1; }
+recent_review_request_expiry() { echo 0; }
+wait_on_empty_queue() {
+  echo "history: $(cat "$review_history_file" 2>/dev/null)"
+  tail -n 1 "$review_requests_file"
+  exit 0
+}
+gh() {
+  case "$*" in
+    *'-X POST'*)
+      [[ ! -e $state_root/requested ]] || { echo 'Requested the refused head again' >&2; exit 98; }
+      touch "$state_root/requested"
+      echo 2026-12-26T16:42:02Z
+      ;;
+    # The summary changes two seconds before the reply appears.
+    *'/comments?'*)
+      if [[ -e $state_root/replied ]]; then jq -c '[.comments]' <<<"$input"
+      else jq -c '[.comments[:1]]' <<<"$input"; fi
+      ;;
+    *'/check-runs'*) echo '{"check_runs":[]}' ;;
+    *'/status') echo '{"statuses":[]}' ;;
+    *) return 99 ;;
+  esac
+}
+sleep() { [[ ! -e $state_root/replied ]] || exit 97; touch "$state_root/replied"; }
+main --repo example/repo
+""", {'comments': comments, 'state': {'data': {'repository': {'pullRequests': {'nodes': [pr]}}}}})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('Skipping PR #4831: Review skipped: 348 files exceed the limit of 150.', result.stdout)
+        self.assertIn('history: \n4831\tc9b50c\t0', result.stdout)
+        # The summary names the head's range, but the head was not reviewed.
+        self.assertEqual(self.rows('reviewed_rows', [pr]), [])
+        skipped = 'printf "4831\\tc9b50c\\tReview skipped\\n" >"$skipped_heads_file"'
+        self.assertEqual(self.rows('stale_rows', [pr], skipped), [])
+        self.assertEqual(self.rows('stale_rows', [{**pr, 'headRefOid': '825787'}], skipped), [4831])
+
+    def test_plain_final_skip_reply_ends_completion_wait(self):
+        for reason in ('348 files exceed the limit of 150', 'bot user not eligible for review'):
+            with self.subTest(reason=reason):
+                result = self.run_shell(r"""
+fixture=$(cat)
+poll_wait_background_actions() { :; }
+desktop_notify() { :; }
+snapshot() { return 1; }
+gh() {
+  case "$*" in
+    *'/status') echo '{"statuses":[]}' ;;
+    *'/check-runs'*) echo '{"check_runs":[]}' ;;
+    *'/comments?'*) printf '%s\n' "$fixture" ;;
+    *) return 99 ;;
+  esac
+}
+sleep() { exit 99; }
+wait_for_review_completion 4831 2026-12-26T16:42:02Z head title
+""", [[{'user': {'login': 'coderabbitai[bot]'}, 'created_at': '2026-12-26T16:42:15Z',
+        'body': self.PLAIN_SKIP_REPLY + reason + '.'}]])
+                self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+                self.assertIn(f'Skipping PR #4831: Review skipped: {reason}.', result.stdout)
+
     def test_no_files_to_review_reply_completes_review(self):
         result = self.run_shell(r'''
 poll_wait_background_actions() { :; }

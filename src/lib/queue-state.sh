@@ -1265,6 +1265,7 @@ recent_review_request_expiry() {
     jq -r -L "$script_dir/lib" --arg cutoff "$cutoff_iso" --argjson resolved "$resolved" '
       include "review-feedback";
       include "coderabbit-limits";
+      include "coderabbit-checks";
       . as $comments
       | [
           .[]
@@ -1284,9 +1285,7 @@ recent_review_request_expiry() {
           $comments[];
           .user.login == "coderabbitai[bot]"
           and .updated_at >= $request.created_at
-          and (
-            (.body | rate_limit_reply)
-          )
+          and (.body | rate_limit_reply or final_skip_reply != null)
         ) then
           empty
         else
