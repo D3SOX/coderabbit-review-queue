@@ -1513,6 +1513,13 @@ class ReviewRequestRefreshTests(unittest.TestCase):
             )
             window.queue.topLevelItem(0).setData(0, Qt.UserRole, "1535")
             window.active_reviews = [("1535", "Finished PR")]
+            window.monitor_activity = None
+            queue_gui.QueueWindow.populate_tasks(
+                window,
+                "Active reviews:\n  #1535 Finished PR\n    Agent task: Claude Running\tPR task\tFixing lint\n"
+                "Queued PRs:\n  #1535 Finished PR (in progress)\n",
+            )
+            self.assertEqual(window.tasks.topLevelItemCount(), 0)
             window.selected_repo.return_value = "example/repo"
             window.review_completion_file.return_value = marker
             window.status_cache_file.return_value = cache
@@ -1521,7 +1528,11 @@ class ReviewRequestRefreshTests(unittest.TestCase):
 
             self.assertEqual(window.queue.topLevelItemCount(), 0)
             self.assertEqual(window.tasks.topLevelItemCount(), 1)
-            self.assertEqual(window.tasks.topLevelItem(0).text(2), "Review completed; syncing details")
+            row = window.tasks.topLevelItem(0)
+            self.assertEqual(row.text(2), "Review completed; syncing details")
+            # The task found while the review ran shows without another status.
+            self.assertEqual([row.text(column) for column in (4, 5, 6)],
+                             ["Claude Running", "PR task", "Fixing lint"])
             self.assertEqual(window.active_reviews, [])
 
     def test_status_refresh_records_monitor_state_version(self):

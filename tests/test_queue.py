@@ -2426,7 +2426,7 @@ shared_expiry() { printf '0\n'; }
 show_status 60
 ''', {'data': {'repository': {'pullRequests': {'nodes': [pr]}}}})
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('Active reviews:\n  #42 ', result.stdout)
+        self.assertRegex(result.stdout, r'Active reviews:\n  #42 .*\n    Agent task: Codex Idle\tReview task\tdone\n')
         self.assertNotIn('Finished CodeRabbit reviews:\n  #42 ', result.stdout)
 
     def test_repository_casing_ignores_longer_sibling_repository(self):

@@ -253,6 +253,7 @@ class QueueWindow(SettingsMixin, StatusMixin, MonitorHostMixin, RepoIconsMixin, 
         self.next_review_at: QDateTime | None = None
         self.has_queued_reviews = False
         self.active_reviews: list[tuple[str, str]] = []
+        self.agent_tasks: dict[str, tuple[str, str, str]] = {}
         self.monitor_activity: tuple[str, str, str, int] | None = None
         self.status_process = QProcess(self)
         connect_process(self.status_process, self.status_finished)
@@ -666,6 +667,7 @@ class QueueWindow(SettingsMixin, StatusMixin, MonitorHostMixin, RepoIconsMixin, 
         self.queue.clear()
         self.tasks.clear()
         self.active_reviews = []
+        self.agent_tasks = {}
         self.finished_review_numbers = set()
         self.approved_review_numbers = set()
         self.has_queued_reviews = False
@@ -981,6 +983,7 @@ class QueueWindow(SettingsMixin, StatusMixin, MonitorHostMixin, RepoIconsMixin, 
             self.queue.clear()
             self.tasks.clear()
             self.active_reviews = []
+            self.agent_tasks = {}
             self.finished_review_numbers = set()
             self.approved_review_numbers = set()
             self.has_queued_reviews = False

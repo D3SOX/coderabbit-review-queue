@@ -36,16 +36,11 @@ show_status() {
 
   while IFS=$'\t' read -r pr title; do
     [[ -n ${pr:-} ]] || continue
-    active+=("$pr"$'\t'"$title")
     active_prs[$pr]=1
+    IFS=$'\t' read -r branch_name head_sha < <(pr_branch_and_head "$pr" <<<"$state") || true
+    [[ -z ${branch_name:-} ]] || lookups+=("$pr"$'\t'"$branch_name"$'\t'"$head_sha")
+    active+=("$pr:$head_sha"$'\t'"$title")
   done < <(active_review_rows "$state")
-  if (( ${#active[@]} > 0 )); then
-    printf 'Active reviews:\n'
-    for row in "${active[@]}"; do
-      IFS=$'\t' read -r pr title <<<"$row"
-      printf '  #%s %s\n' "$pr" "$title"
-    done
-  fi
 
   while IFS=$'\t' read -r pr title; do
     [[ -n ${pr:-} ]] || continue
@@ -76,9 +71,7 @@ show_status() {
     [[ -z ${active_prs[$pr]:-} && -z ${queued_prs[$pr]:-} ]] || continue
     unresolved_prs[$pr]=1
     finished_prs[$pr]=1
-    IFS=$'\t' read -r branch_name head_sha <<<"$(jq -r --argjson pr "$pr" '
-      .data.repository.pullRequests.nodes[] | select(.number == $pr)
-      | [.headRefName, .headRefOid] | @tsv' <<<"$state")"
+    IFS=$'\t' read -r branch_name head_sha < <(pr_branch_and_head "$pr" <<<"$state") || true
     [[ -z ${branch_name:-} ]] || lookups+=("$pr"$'\t'"$branch_name"$'\t'"$head_sha")
     with_task+=("$pr:$head_sha"$'\t'Approved$'\t'"$title")
   done
@@ -109,6 +102,16 @@ show_status() {
   fi
 
   (( ${#lookups[@]} == 0 )) || cache_agent_progress < <(printf '%s\n' "${lookups[@]}")
+  # The GUI shows an active review's agent task as soon as the review ends,
+  # before the next status is there.
+  if (( ${#active[@]} > 0 )); then
+    printf 'Active reviews:\n'
+    for row in "${active[@]}"; do
+      IFS=$'\t' read -r key title <<<"$row"
+      printf '  #%s %s\n    Agent task: %s\n' \
+        "${key%%:*}" "$title" "${agent_progress_cache[$key]:-—}"
+    done
+  fi
   for row in "${with_task[@]}"; do
     IFS=$'\t' read -r key result title <<<"$row"
     task_progress=${agent_progress_cache[$key]:-—}
@@ -161,6 +164,13 @@ show_status() {
   if [[ -n $finished ]]; then
     printf '\nFinished CodeRabbit reviews:%s\n' "$finished"
   fi
+}
+
+# Reads a snapshot and prints a PR's "branch<TAB>head".
+pr_branch_and_head() {
+  jq -r --argjson pr "$1" '
+    .data.repository.pullRequests.nodes[]? | select(.number == $pr)
+    | [.headRefName, .headRefOid] | @tsv'
 }
 
 # Appends one finished review to show_status's $finished, using its

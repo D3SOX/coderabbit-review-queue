@@ -73,6 +73,15 @@ def fill_slots(base: list[str], order: list[str]) -> list[str]:
     return merged + list(pending)
 
 
+def parse_agent_task(progress: str) -> tuple[str, str, str]:
+    """The state, task name, and latest message of an "Agent task: " line."""
+    fields = progress.split("\t", 2)
+    if len(fields) == 3:
+        return fields[0], fields[1], fields[2]
+    state, _, detail = progress.partition(" — ")
+    return re.sub(r" \([0-9a-f]{8}\)$", "", state), "—", detail
+
+
 def reviews_summary(active: list[tuple[str, str]]) -> str:
     if len(active) == 1:
         return f"Review in progress on #{active[0][0]}"
@@ -174,10 +183,14 @@ class StatusMixin:
             self.tasks.topLevelItem(index).data(0, Qt.UserRole) == number
             for index in range(self.tasks.topLevelItemCount())
         ):
+            # Looked up while the review ran; the next status can take a while.
+            state, task_name, detail = self.agent_tasks.get(number, ("—", "—", "—"))
             item = QTreeWidgetItem(
-                [f"#{number}", title, "Review completed; syncing details", "—", "—", "—", "—"]
+                [f"#{number}", title, "Review completed; syncing details", "—",
+                 state, task_name, detail]
             )
             item.setData(0, Qt.UserRole, number)
+            item.setToolTip(6, detail)
             self.tasks.addTopLevelItem(item)
         self.update_queue_buttons()
 
@@ -820,17 +833,21 @@ class StatusMixin:
         selected_number = (
             current_item.data(0, Qt.UserRole) if current_item is not None else None
         )
-        rows: list[tuple[str, str, str, str, str]] = []
+        rows: list[tuple[str, str, str, str]] = []
+        self.agent_tasks = {}
         current: tuple[str, str] | None = None
         result = ""
         checks = ""
-        in_finished = False
+        section = ""
 
         for line in status.splitlines():
-            if line.startswith("Finished CodeRabbit reviews:"):
-                in_finished = True
-                continue
-            if not in_finished:
+            if line == "Active reviews:":
+                section = "active"
+            elif line == "Queued PRs:":
+                section = ""
+            elif line.startswith("Finished CodeRabbit reviews:"):
+                section = "finished"
+            if not section:
                 continue
 
             review = re.fullmatch(r"  #(\d+) (.+)", line)
@@ -852,20 +869,16 @@ class StatusMixin:
                 progress = line.removeprefix("    Agent task: ").removeprefix(
                     "    Codex task: "
                 )
-                rows.append((*current, result, checks, progress))
+                self.agent_tasks[current[0]] = parse_agent_task(progress)
+                if section == "finished":
+                    rows.append((*current, result, checks))
                 current = None
 
         self.tasks.clear()
-        for number, title, result, checks, progress in rows:
+        for number, title, result, checks in rows:
             if number == live_review_number(self.monitor_activity) and result != "Approved":
                 continue
-            fields = progress.split("\t", 2)
-            if len(fields) == 3:
-                state, task_name, detail = fields
-            else:
-                state, separator, detail = progress.partition(" — ")
-                state = re.sub(r" \([0-9a-f]{8}\)$", "", state)
-                task_name = "—"
+            state, task_name, detail = self.agent_tasks[number]
             checks_match = re.match(r"(\d+/\d+) passed", checks)
             item = QTreeWidgetItem(
                 [
