@@ -529,6 +529,8 @@ class QueueWindow(SettingsMixin, StatusMixin, MonitorHostMixin, RepoIconsMixin, 
         )
         self.tasks.setRootIsDecorated(False)
         self.tasks.setAlternatingRowColors(True)
+        # Unlike single selection, a click on empty space clears the selection.
+        self.tasks.setSelectionMode(QTreeWidget.ExtendedSelection)
         fit_columns(self.tasks, fitted=(0, 2, 3, 4), stretch=6, widths={1: 380, 5: 280})
         enable_column_menu(self.tasks, "finished", stretch=6)
         self.tasks.itemDoubleClicked.connect(

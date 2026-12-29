@@ -9,6 +9,7 @@ from unittest.mock import Mock, patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QDateTime, QProcess, Qt
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QTreeWidgetItem
 
 import importlib.util
@@ -191,6 +192,24 @@ class ReviewRequestRefreshTests(unittest.TestCase):
             self.assertFalse(window.tasks.selectedItems())
         finally:
             window.tasks.close()
+
+    def test_click_on_empty_space_unselects_finished_review_for_good(self):
+        app = QApplication.instance() or QApplication([])
+        with patch.object(queue_gui.QueueWindow, "load_cached_repos", return_value=True):
+            window = queue_gui.QueueWindow()
+        status = "Finished CodeRabbit reviews:\n  #1 First\n    Result: Approved\n    Agent task: —\n"
+        window.show()
+        window.populate_tasks(status)
+        app.processEvents()
+        viewport = window.tasks.viewport()
+        row = window.tasks.visualItemRect(window.tasks.topLevelItem(0))
+        QTest.mouseClick(viewport, Qt.LeftButton, pos=row.center())
+        self.assertEqual(len(window.tasks.selectedItems()), 1)
+        QTest.mouseClick(viewport, Qt.LeftButton, pos=viewport.rect().bottomLeft())
+        self.assertFalse(window.tasks.selectedItems())
+        window.populate_tasks(status)
+        self.assertFalse(window.tasks.selectedItems())
+        window.close()
 
     def test_monitor_activity_does_not_starve_successful_status_updates(self):
         window = Mock()
