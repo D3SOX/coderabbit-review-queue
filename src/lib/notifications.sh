@@ -70,7 +70,6 @@ notifications_enabled() {
 desktop_notify() {
   local title=$1
   local message=$2
-  local urgency=${3:-normal}
   local app_icon
   notifications_enabled || return 0
   # Always identify the repository, including when monitors overlap. Put it
@@ -86,7 +85,6 @@ desktop_notify() {
     # Keep Plasma/libnotify from playing their own sound; callers ding
     # intentionally via play_notification_sound.
     --hint='boolean:suppress-sound:true'
-    --urgency="$urgency"
   )
 
   notify-send \

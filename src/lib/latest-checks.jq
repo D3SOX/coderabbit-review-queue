@@ -4,10 +4,5 @@
 # id, a check that has not started yet counts as the newest attempt.
 def latest_checks:
   map(select(length > 0))
-  | group_by([(.__typename // ""),
-      (.workflowName // .checkSuite.workflowRun.workflow.name // ""),
-      (.name // .context // "")])
-  | map(max_by([
-      (.databaseId
-        // ((.detailsUrl // "") | [match("/job/([0-9]+)").captures[0].string | tonumber] | first)),
-      (.startedAt // .createdAt // "~")]));
+  | group_by([(.checkSuite.workflowRun.workflow.name // ""), (.name // .context // "")])
+  | map(max_by([.databaseId, (.startedAt // .createdAt // "~")]));

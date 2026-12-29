@@ -22,21 +22,6 @@ if not (RUNTIME_ROOT.is_dir() and os.access(RUNTIME_ROOT, os.W_OK | os.X_OK)):
 SELECTED_REPO_FILE = STATE_ROOT / "selected-repo"
 REPOSITORY_CACHE_FILE = STATE_ROOT / "repositories.txt"
 STATUS_CACHE_MAX_AGE = 60
-SHORT_DELEGATION_PROMPT = "Resolve the CodeRabbit review and stop."
-BABYSIT_DELEGATION_PROMPT = """Continue babysitting this PR. Resolve the current CodeRabbit feedback, monitor CI and new review feedback, fix actionable failures and comments, and continue until the PR is merge-ready. Never trigger CodeRabbit reviews through comments."""
-DEFAULT_DELEGATION_PROMPT = """Address unresolved CodeRabbit feedback on PR #{pr_number} ({pr_title}).
-PR: {pr_url}
-Threads that triggered this delegation: {threads}
-
-Follow repository instructions and existing task context.
-
-1. Use gh to fetch the live PR and unresolved CodeRabbit threads; the list above is a snapshot. Stop if the PR is closed or merged. Prioritize CodeRabbit feedback; if auto-merge is enabled, also follow the merge instructions for other bots' unresolved threads.
-2. Confirm the PR branch and inspect the working tree. Preserve unrelated work. Verify every finding against current code, including outdated findings, and make the smallest necessary fixes.
-3. Validate changes and recheck feedback before pushing. Bundle related fixes, commit only this task's changes using repository signing conventions, and push to the PR branch. If signing times out, stop and ask the user to say continue.
-4. Reply with the fix and validation or a concrete dismissal reason, using repository attribution rules. Resolve fixes after pushing and dismissals after explaining. Leave uncertain or blocked findings open.
-5. Reply directly to existing threads without creating or submitting reviews. Verify no pending reviews remain; delete accidental pending reviews only if they contain no unrelated user comments.
-
-Never trigger CodeRabbit reviews through comments; the queue handles requests. Finish this pass without waiting for another review. Report changes, validation, the pushed commit, and blockers."""
 
 
 def app_icon() -> QIcon:

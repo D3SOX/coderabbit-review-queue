@@ -19,13 +19,10 @@ from queue_gui_common import SCRIPT, STATE_ROOT, file_signature, ssh_config_host
 REMOTE_POLL_INTERVAL = 30
 
 MONITOR_SETTING_SUFFIXES = (
-    "agent-host", "archive-after-merge", "auto-delegate", "auto-merge",
-    "delegation-prompt-mode", "delegation-prompt-template", "delete-branch",
-    "excluded-authors", "excluded-branches", "excluded-titles", "ignore-drafts",
-    "merge-admin", "merge-after-approval", "merge-after-delegation", "merge-method",
-    "new-items-at-top", "notifications", "notify-sound", "notify-sound-path",
-    "notify-sound-volume", "requeued-items-at-top", "resolve-merge-conflicts",
-    "steer-running-agents", "stop-when-empty", "wait-for-other-bots",
+    "agent-host", "excluded-authors", "excluded-branches", "excluded-titles",
+    "ignore-drafts", "new-items-at-top", "notifications", "notify-sound",
+    "notify-sound-path", "notify-sound-volume", "requeued-items-at-top",
+    "stop-when-empty", "wait-for-other-bots",
 )
 # Mirrors monitor_mirror_suffixes in lib/monitor-host.sh.
 MONITOR_MIRROR_SUFFIXES = (
@@ -637,8 +634,8 @@ class MonitorHostMixin:
         direction.addItem("Replace this device's settings with its settings", "receive")
         every_repo = QCheckBox("All repositories in the list, not just this one")
         note = QLabel(
-            "Syncs the repository settings, such as delegation, approval actions, "
-            "exclusions, and sounds. The queue state stays with the monitor."
+            "Syncs the repository settings, such as exclusions, queue placement, "
+            "and sounds. The queue state stays with the monitor."
         )
         note.setWordWrap(True)
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)

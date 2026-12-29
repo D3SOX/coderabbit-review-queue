@@ -51,11 +51,9 @@ install -m 644 \
   "$source_dir/assets/coderabbit-review-queue-web.service" \
   "$source_dir/assets/coderabbit-review-queue-monitors.service" \
   "$systemd_user_dir/"
-install -m 755 \
-  "$source_dir/src/t3-delegate.py" \
-  "$lib_dir/t3-delegate.py"
-install -m 755 "$source_dir/src/codex-steer.py" "$lib_dir/codex-steer.py"
-install -m 755 "$source_dir/src/claude-steer.py" "$lib_dir/claude-steer.py"
+install -m 755 "$source_dir/src/t3-tasks.py" "$source_dir/src/claude-owner.py" "$lib_dir/"
+# Left over from versions that delegated reviews and merged PRs.
+rm -f "$lib_dir"/{t3-delegate,codex-steer,claude-steer}.py "$lib_dir"/lib/{delegation,merging}.sh
 install -m 644 \
   "$icons_source_dir/coderabbit-logomark.svg" \
   "$lib_dir/coderabbit-logomark.svg"

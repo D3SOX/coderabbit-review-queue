@@ -23,7 +23,6 @@ query($owner: String!, $name: String!, $endCursor: String) {
         number
         title
         isDraft
-        isCrossRepository
         author {
           login
         }
@@ -161,7 +160,7 @@ snapshot() {
 }
 
 # Every per-repository file name after "$repo_key-"; see configure_repo.
-repo_state_suffixes='agent-host|approval-actions\.lock|archive-after-merge|archived-heads\.tsv|auto-delegate|auto-merge|check-quota-now|codex-off\.txt|delegated-prs\.txt|delegation-prompt-mode|delegation-prompt-template|delete-branch|excluded-authors|excluded-branches|excluded-titles|ignore-drafts|merge-admin|merge-after-approval|merge-after-delegation|merge-method|monitor-host|monitor\.log|monitor-state\.tsv|monitor-wanted|new-items-at-top|notifications|notify-sound|notify-sound-path|notify-sound-volume|order\.txt|other-review-threads\.tsv|pending-archives\.tsv|quota-check-cancelled|quota-expiry\.txt|requeued-heads\.tsv|requeued-items-at-top|resolve-merge-conflicts|review-completion\.tsv|review-history\.tsv|review-requests\.tsv|routed-threads\.txt|routing-failure-[0-9]+|skipped-heads\.tsv|snapshot\.json|snapshot\.lock|status\.txt|steer-running-agents|stop-when-empty|wait-for-other-bots'
+repo_state_suffixes='agent-host|check-quota-now|codex-off\.txt|excluded-authors|excluded-branches|excluded-titles|ignore-drafts|monitor-host|monitor\.log|monitor-state\.tsv|monitor-wanted|new-items-at-top|notifications|notify-sound|notify-sound-path|notify-sound-volume|order\.txt|other-review-threads\.tsv|quota-check-cancelled|quota-expiry\.txt|requeued-heads\.tsv|requeued-items-at-top|review-completion\.tsv|review-history\.tsv|review-requests\.tsv|skipped-heads\.tsv|snapshot\.json|snapshot\.lock|status\.txt|stop-when-empty|wait-for-other-bots'
 
 configure_repo() {
   local selected=$1
@@ -196,14 +195,12 @@ configure_repo() {
   name=${repo#*/}
   monitor_pid_file="$runtime_root/coderabbit-review-queue-$repo_key.pid"
   monitor_lock_file="$runtime_root/coderabbit-review-queue-$repo_key.lock"
-  routed_threads_file="$state_root/$repo_key-routed-threads.txt"
   queue_order_file="$state_root/$repo_key-order.txt"
   quota_expiry_file="$state_root/$repo_key-quota-expiry.txt"
   review_requests_file="$state_root/$repo_key-review-requests.tsv"
   review_history_file="$state_root/$repo_key-review-history.tsv"
   check_quota_now_file="$state_root/$repo_key-check-quota-now"
   quota_check_cancelled_file="$state_root/$repo_key-quota-check-cancelled"
-  auto_delegate_file="$state_root/$repo_key-auto-delegate"
   stop_when_empty_file="$state_root/$repo_key-stop-when-empty"
   ignore_drafts_file="$state_root/$repo_key-ignore-drafts"
   wait_for_other_bots_file="$state_root/$repo_key-wait-for-other-bots"
@@ -221,21 +218,7 @@ configure_repo() {
   requeued_items_at_top_file="$state_root/$repo_key-requeued-items-at-top"
   agent_host_file="$state_root/$repo_key-agent-host"
   monitor_host_file="$state_root/$repo_key-monitor-host"
-  delegated_prs_file="$state_root/$repo_key-delegated-prs.txt"
   requeued_heads_file="$state_root/$repo_key-requeued-heads.tsv"
-  delegation_prompt_mode_file="$state_root/$repo_key-delegation-prompt-mode"
-  delegation_prompt_template_file="$state_root/$repo_key-delegation-prompt-template"
-  steer_running_agents_file="$state_root/$repo_key-steer-running-agents"
-  auto_merge_file="$state_root/$repo_key-auto-merge"
-  merge_method_file="$state_root/$repo_key-merge-method"
-  delete_branch_file="$state_root/$repo_key-delete-branch"
-  merge_after_delegation_file="$state_root/$repo_key-merge-after-delegation"
-  merge_after_approval_file="$state_root/$repo_key-merge-after-approval"
-  merge_admin_file="$state_root/$repo_key-merge-admin"
-  resolve_merge_conflicts_file="$state_root/$repo_key-resolve-merge-conflicts"
-  archive_after_merge_file="$state_root/$repo_key-archive-after-merge"
-  archived_heads_file="$state_root/$repo_key-archived-heads.tsv"
-  pending_archives_file="$state_root/$repo_key-pending-archives.tsv"
   monitor_state_file="$state_root/$repo_key-monitor-state.tsv"
   monitor_wanted_file="$state_root/$repo_key-monitor-wanted"
   review_completion_file="$state_root/$repo_key-review-completion.tsv"
@@ -245,33 +228,11 @@ configure_repo() {
 
 agent_host() {
   local host=''
-  if (( force_local_agents )); then
-    printf '\n'
-    return 0
-  fi
   if [[ -f $agent_host_file ]]; then
     host=$(head -n 1 "$agent_host_file")
   fi
   [[ -z $host || $host =~ ^[A-Za-z0-9_.@-]+$ ]] || return 1
   printf '%s\n' "$host"
-}
-
-remote_agent_command() {
-  local host
-  host=$(agent_host) || {
-    printf 'Invalid SSH agent host configured for %s.\n' "$repo" >&2
-    return 2
-  }
-  [[ -n $host ]] || return 2
-  ssh_queue_command "$host" "$@"
-}
-
-mark_pr_delegated() {
-  local pr=$1
-  if [[ ! -f $delegated_prs_file ]] || \
-    ! rg -q --fixed-strings --line-regexp "$pr" "$delegated_prs_file"; then
-    printf '%s\n' "$pr" >>"$delegated_prs_file"
-  fi
 }
 
 write_monitor_state() {
@@ -464,6 +425,30 @@ other_review_threads() {
   else
     printf '%s unresolved %s from %s\n' "$count" "$threads" "$authors"
   fi
+}
+
+stop_when_empty_enabled() {
+  [[ -f $stop_when_empty_file ]] &&
+    [[ $(head -n 1 "$stop_when_empty_file") == 1 ]]
+}
+
+wait_on_empty_queue() {
+  if stop_when_empty_enabled; then
+    printf 'Every open PR has a current CodeRabbit review.\n'
+    # Stopping here is deliberate; a reboot does not start it again.
+    rm -f -- "$monitor_wanted_file"
+    desktop_notify \
+      'CodeRabbit queue complete' \
+      "Every queued $repo PR has a current CodeRabbit review."
+    return 1
+  fi
+
+  if (( empty_announced == 0 )); then
+    printf 'Queue is empty; continuing to monitor %s for future work.\n' "$repo"
+    empty_announced=1
+  fi
+  sleep 60
+  return 0
 }
 
 new_items_at_top_enabled() {
@@ -693,8 +678,7 @@ write_requeued_head() {
 # bots, with held_reasons), and queue_rows (both, in queue order).
 load_stale_rows() {
   local state=$1
-  local defer_agent_decisions=${2:-0}
-  local row pr branch_name head_sha completed_key
+  local row pr head_sha completed_key
   local -a rows=() candidates=()
 
   deferred_review_count=0
@@ -723,21 +707,8 @@ load_stale_rows() {
     rows+=("$row")
   done < <(stale_rows <<<"$state")
 
-  if (( defer_agent_decisions )); then
-    cache_agent_progress < <(
-      for row in "${rows[@]}"; do
-        IFS=$'\t' read -r pr _updated_at branch_name head_sha _title _limit_at <<<"$row"
-        ! agent_decides_review "$pr" || printf '%s\t%s\t%s\n' "$pr" "$branch_name" "$head_sha"
-      done
-    )
-  fi
-
   for row in "${rows[@]}"; do
     IFS=$'\t' read -r pr _updated_at _branch_name head_sha _title _limit_at <<<"$row"
-    if (( defer_agent_decisions )) && agent_review_decision_pending "$pr" "$head_sha"; then
-      ((deferred_review_count+=1))
-      continue
-    fi
     position_requeued_pr "$pr" "$head_sha"
     if [[ -n ${bot_activity[$pr]+set} ]]; then
       reason=${bot_activity[$pr]}
@@ -803,25 +774,6 @@ place_queue_rows() {
   jq -r '.queue[]' <<<"$result"
 }
 
-# The agent of a delegated PR decides whether it needs another review.
-agent_decides_review() {
-  local pr=$1 mode
-  auto_merge_enabled || return 1
-  mode=$(merge_after_delegation_mode)
-  [[ $mode == agent || $mode == 0 ]] || return 1
-  [[ -f $delegated_prs_file ]] &&
-    rg -q --fixed-strings --line-regexp "$pr" "$delegated_prs_file"
-}
-
-# Needs the PR's progress from cache_agent_progress.
-agent_review_decision_pending() {
-  local pr=$1 head_sha=$2 progress
-  agent_decides_review "$pr" || return 1
-  progress=${agent_progress_cache["$pr:$head_sha"]:-}
-  [[ $progress == *Running* || $progress == 'Remote agent host unavailable'* ||
-    $progress == 'Remote agent status '* ]]
-}
-
 # A watched review stays out of the queue until its watcher exits, even if
 # GitHub's snapshot has not caught up with CodeRabbit's status yet.
 reap_review_watchers() {
@@ -851,12 +803,10 @@ eligible_rows() {
   '
 }
 
-# Pass "own" to skip fork PRs, whose branch names can collide with local tasks.
 reviewed_rows() {
-  eligible_state | jq -r -L "$script_dir/lib" --arg scope "${1:-all}" '
+  eligible_state | jq -r -L "$script_dir/lib" '
     include "coderabbit-checks";
     .data.repository.pullRequests.nodes[]
-    | select($scope != "own" or (.isCrossRepository | not))
     | select(head_reviewed)
     | [.number, .headRefName, .headRefOid, .title]
     | @tsv
@@ -876,34 +826,6 @@ approved_review_rows() {
         )
       )
     | [.number, .title]
-    | @tsv
-  '
-}
-
-approved_merge_rows() {
-  eligible_state <<<"$1" | jq -r '
-    .data.repository.pullRequests.nodes[]
-    | select(.isCrossRepository | not)
-    | . as $pr
-    | select(any(.reviews.nodes[]?;
-        (.author.login // "") == "coderabbitai"
-        and (.commit.oid // "") == $pr.headRefOid
-        and (.state // "") == "APPROVED"))
-    | [.number, .headRefOid, .headRefName, .title]
-    | @tsv
-  '
-}
-
-approved_archive_rows() {
-  eligible_state <<<"$1" | jq -r '
-    .data.repository.pullRequests.nodes[]
-    | select(.isCrossRepository | not)
-    | . as $pr
-    | select(any(.reviews.nodes[]?;
-        (.author.login // "") == "coderabbitai"
-        and (.commit.oid // "") == $pr.headRefOid
-        and (.state // "") == "APPROVED"))
-    | [.number, .headRefName, .headRefOid, .title]
     | @tsv
   '
 }
@@ -1121,25 +1043,18 @@ record_review_request() {
   fi
 }
 
-# Request and delegation logs only grow. At monitor start, drop PRs whose
-# requests are all past every window, and other PR records of closed PRs.
+# Request logs only grow. At monitor start, drop PRs whose requests are all past
+# every window, and other PR records of closed PRs.
 prune_state_files() {
-  local state=$1 temporary now
+  local state=$1 temporary now open_prs
   now=$(date -u +%s)
-  # Interrupted writers, such as an archive scan stopped by a monitor restart,
+  # Interrupted writers, such as a refresh stopped by a monitor restart,
   # leave their mktemp files behind. No writer keeps one for a day.
   find "$state_root" -maxdepth 1 -mtime +0 \( \
     \( -type f \( -name "$repo_key-*.??????" -o -name "$repo_key-*.tmp.*" \) \) -o \
     \( -type d -name 'task-progress.??????' \) \) -exec rm -rf -- {} + 2>/dev/null || true
-  # Routing-failure markers and their locks are only needed while the PR is open.
-  local failure open_prs
-  if open_prs=$(jq -er '.data.repository.pullRequests.nodes | map(.number) | join(" ")' \
-    <<<"$state" 2>/dev/null); then
-    for failure in "$state_root/$repo_key"-routing-failure-*; do
-      [[ $failure =~ -routing-failure-([0-9]+)(\.lock)?$ ]] || continue
-      [[ " $open_prs " == *" ${BASH_REMATCH[1]} "* ]] || rm -f -- "$failure"
-    done
-  fi
+  open_prs=$(jq -er '.data.repository.pullRequests.nodes | map(.number) | join(" ")' \
+    <<<"$state" 2>/dev/null) || open_prs=''
   if [[ -f $review_requests_file ]]; then
     temporary=$(mktemp "$review_requests_file.XXXXXX")
     awk -F '\t' -v now="$now" -v max_age="$((review_request_window > 900 ? review_request_window : 900))" '
@@ -1153,12 +1068,12 @@ prune_state_files() {
     awk -F '\t' -v cutoff="$((now - 86400))" '$1 >= cutoff' "$review_history_file" >"$temporary"
     mv "$temporary" "$review_history_file"
   fi
-  [[ -n ${open_prs:-} ]] || return 0
+  [[ -n $open_prs ]] || return 0
   local file order_lock_fd
   exec {order_lock_fd}>"$queue_order_file.lock"
   flock -x "$order_lock_fd"
-  for file in "$delegated_prs_file" "$queue_order_file" "$requeued_heads_file" \
-    "$other_review_threads_file" "$skipped_heads_file"; do
+  for file in "$queue_order_file" "$requeued_heads_file" "$other_review_threads_file" \
+    "$skipped_heads_file"; do
     [[ -f $file ]] || continue
     temporary=$(mktemp "$file.XXXXXX")
     tr ' ' '\n' <<<"$open_prs" |

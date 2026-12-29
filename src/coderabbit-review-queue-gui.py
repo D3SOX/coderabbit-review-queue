@@ -33,7 +33,6 @@ from PySide6.QtWidgets import (
     QSplitter,
     QStyledItemDelegate,
     QTreeWidget,
-    QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
 )
@@ -52,13 +51,6 @@ from queue_gui_repo_order import RepoOrderMixin, order_file, ordered_repos
 from queue_gui_settings import SettingsMixin
 from queue_gui_status import StatusMixin
 from queue_gui_tray import ANIMATED_TRAY_STATES, TRAY_FRAME_MS, render_tray_icon
-
-
-def task_can_delegate(item: QTreeWidgetItem, steering: bool) -> bool:
-    return bool(item.data(0, Qt.UserRole + 2)) and (
-        not bool(item.data(0, Qt.UserRole + 1))
-        or (steering and bool(item.data(0, Qt.UserRole + 3)))
-    )
 
 
 class PaddedDelegate(QStyledItemDelegate):
@@ -294,11 +286,6 @@ class QueueWindow(SettingsMixin, StatusMixin, MonitorHostMixin, RepoIconsMixin, 
         self.rename_process = QProcess(self)
         connect_process(self.rename_process, self.rename_finished)
         self.rename_names = ("", "")
-        self.delegate_process = QProcess(self)
-        connect_process(self.delegate_process, self.delegate_finished)
-        self.delegate_repo = ""
-        self.delegate_pr = ""
-        self.delegate_prs: list[str] = []
         self.starting_monitors: set[str] = set()
         self.init_monitor_host()
         # True after we have shown a future rate-limit countdown; used so the
@@ -345,50 +332,15 @@ class QueueWindow(SettingsMixin, StatusMixin, MonitorHostMixin, RepoIconsMixin, 
         repo_row.addWidget(self.repo_order_button)
         repo_row.addWidget(self.repo_refresh_button)
 
-        self.auto_delegate_label = QLabel("Auto-delegate unresolved feedback:")
-        self.auto_delegate = QComboBox()
-        self.auto_delegate.addItem("Disabled", "disabled")
-        self.auto_delegate.addItem("Auto (Codex + Claude)", "auto")
-        self.auto_delegate.addItem("Codex only", "codex")
-        self.auto_delegate.addItem("Claude only", "claude")
-        self.auto_delegate.setToolTip(
-            "Per repository. A running matching task is never started again. "
-            "Auto prefers an idle Codex match, then Claude."
-        )
-        self.auto_delegate.currentIndexChanged.connect(self.auto_delegate_changed)
         self.agent_host_button = QPushButton(
             QIcon.fromTheme("network-server"),
             "Agent host: Local",
         )
         self.agent_host_button.setToolTip(
-            "Choose the computer where Codex or Claude tasks are running."
+            "Choose the computer whose Codex and Claude tasks are shown beside "
+            "the finished reviews."
         )
         self.agent_host_button.clicked.connect(self.configure_agent_host)
-        self.delegation_prompt_button = QPushButton(
-            QIcon.fromTheme("document-edit"),
-            "Delegation prompt…",
-        )
-        self.delegation_prompt_button.setToolTip(
-            "Choose the prompt sent to Codex for this repository."
-        )
-        self.delegation_prompt_button.setEnabled(False)
-        self.delegation_prompt_button.clicked.connect(
-            self.configure_delegation_prompt
-        )
-        self.auto_merge_button = QPushButton(
-            QIcon.fromTheme("configure"), "Configure approval actions…"
-        )
-        self.auto_merge_button.setToolTip(
-            "Configure merging and Codex task archiving after a merge."
-        )
-        self.auto_merge_button.setEnabled(False)
-        self.auto_merge_button.clicked.connect(self.configure_auto_merge)
-        auto_delegate_row = QHBoxLayout()
-        auto_delegate_row.addWidget(self.auto_delegate_label)
-        auto_delegate_row.addWidget(self.auto_delegate, 1)
-        auto_delegate_row.addWidget(self.agent_host_button)
-        auto_delegate_row.addWidget(self.delegation_prompt_button)
-        auto_delegate_row.addWidget(self.auto_merge_button)
         self.stop_when_empty = QCheckBox(
             "Stop monitor after the last queued review finishes"
         )
@@ -545,6 +497,7 @@ class QueueWindow(SettingsMixin, StatusMixin, MonitorHostMixin, RepoIconsMixin, 
         status_line.addWidget(self.timer_label)
         header_buttons.addLayout(status_line)
         header_buttons.addStretch()
+        header_buttons.addWidget(self.agent_host_button)
         header_buttons.addWidget(self.devices_button)
         header_buttons.addWidget(self.sync_button)
         header_buttons.addWidget(self.move_monitor_button)
@@ -575,17 +528,11 @@ class QueueWindow(SettingsMixin, StatusMixin, MonitorHostMixin, RepoIconsMixin, 
         )
         self.tasks.setRootIsDecorated(False)
         self.tasks.setAlternatingRowColors(True)
-        self.tasks.setSelectionMode(QTreeWidget.ExtendedSelection)
-        self.tasks.setToolTip(
-            "Select multiple PRs with Ctrl-click or Shift-click. "
-            "Delegate / steer selected acts on eligible selected PRs only."
-        )
         fit_columns(self.tasks, fitted=(0, 2, 3, 4), stretch=6, widths={1: 380, 5: 280})
         enable_column_menu(self.tasks, "finished", stretch=6)
         self.tasks.itemDoubleClicked.connect(
             lambda item, _column: self.open_pr_number(item.data(0, Qt.UserRole))
         )
-        self.tasks.itemSelectionChanged.connect(self.update_delegate_button)
         self.pr_image_tooltips = PrImageTooltips(self.selected_repo, [self.queue, self.tasks], self)
 
         self.up_button = QPushButton(QIcon.fromTheme("go-up"), "Move up")
@@ -608,24 +555,6 @@ class QueueWindow(SettingsMixin, StatusMixin, MonitorHostMixin, RepoIconsMixin, 
         queue_buttons.addWidget(self.down_button)
         queue_buttons.addWidget(self.bottom_button)
 
-        self.delegate_button = QPushButton(
-            QIcon.fromTheme("system-run"),
-            "Delegate / steer selected",
-        )
-        self.delegate_button.setToolTip("Steers a supported running task when enabled in Delegation prompt settings; otherwise delegates only to an idle task.")
-        self.delegate_button.setEnabled(False)
-        self.delegate_button.clicked.connect(self.delegate_selected)
-        self.delegate_all_button = QPushButton(
-            QIcon.fromTheme("system-run"),
-            "Delegate all idle",
-        )
-        self.delegate_all_button.setEnabled(False)
-        self.delegate_all_button.clicked.connect(self.delegate_all_idle)
-        task_buttons = QHBoxLayout()
-        task_buttons.addStretch()
-        task_buttons.addWidget(self.delegate_all_button)
-        task_buttons.addWidget(self.delegate_button)
-
         queue_panel = QWidget()
         queue_layout = QVBoxLayout(queue_panel)
         queue_layout.setContentsMargins(0, 0, 0, 0)
@@ -638,7 +567,6 @@ class QueueWindow(SettingsMixin, StatusMixin, MonitorHostMixin, RepoIconsMixin, 
         task_layout.setContentsMargins(0, 0, 0, 0)
         task_layout.addLayout(counted_label("Finished CodeRabbit reviews", self.tasks))
         task_layout.addWidget(self.tasks)
-        task_layout.addLayout(task_buttons)
 
         self.table_splitter = QSplitter(Qt.Vertical)
         self.table_splitter.addWidget(queue_panel)
@@ -652,7 +580,6 @@ class QueueWindow(SettingsMixin, StatusMixin, MonitorHostMixin, RepoIconsMixin, 
         layout = QVBoxLayout()
         layout.addLayout(title_row)
         layout.addLayout(repo_row)
-        layout.addLayout(auto_delegate_row)
         layout.addLayout(monitor_options_row)
         layout.addLayout(excluded_row)
         layout.addLayout(queue_placement_row)
@@ -745,7 +672,6 @@ class QueueWindow(SettingsMixin, StatusMixin, MonitorHostMixin, RepoIconsMixin, 
         self.next_review_at = None
         self.monitor_activity = None
         self.update_queue_buttons()
-        self.update_delegate_button()
         self.update_countdown_display()
 
     def show_transient_status(self, message: str, timeout: int = 4000) -> None:
@@ -1061,17 +987,13 @@ class QueueWindow(SettingsMixin, StatusMixin, MonitorHostMixin, RepoIconsMixin, 
             self.next_review_at = None
             self.monitor_activity = None
             self.update_queue_buttons()
-            self.update_delegate_button()
         self.status_retry_timer.stop()
         self.status_failures = 0
         STATE_ROOT.mkdir(parents=True, exist_ok=True)
         temporary = SELECTED_REPO_FILE.with_name(SELECTED_REPO_FILE.name + ".tmp")
         temporary.write_text(repo + "\n")
         os.replace(temporary, SELECTED_REPO_FILE)
-        self.load_auto_delegate(repo)
         self.load_agent_host(repo)
-        self.delegation_prompt_button.setEnabled(bool(repo))
-        self.auto_merge_button.setEnabled(bool(repo))
         self.load_stop_when_empty(repo)
         self.load_ignore_drafts(repo)
         self.load_excluded_branches(repo)
@@ -1087,9 +1009,6 @@ class QueueWindow(SettingsMixin, StatusMixin, MonitorHostMixin, RepoIconsMixin, 
         self.update_monitor_state()
         if not cache_is_fresh:
             self.refresh()
-
-    def auto_delegate_file(self, repo: str) -> Path:
-        return STATE_ROOT / f"{repo.replace('/', '__')}-auto-delegate"
 
     def status_cache_file(self, repo: str) -> Path:
         return STATE_ROOT / f"{repo.replace('/', '__')}-status.txt"
@@ -1137,134 +1056,6 @@ class QueueWindow(SettingsMixin, StatusMixin, MonitorHostMixin, RepoIconsMixin, 
         QDesktopServices.openUrl(
             QUrl(f"https://github.com/{repo}/pull/{number}")
         )
-
-    def update_delegate_button(self) -> None:
-        process_idle = self.delegate_process.state() == QProcess.NotRunning
-        steering = self.steer_running_agents_enabled(self.selected_repo())
-        if process_idle:
-            self.delegate_button.setText("Delegate / steer selected" if steering else "Delegate selected")
-        self.delegate_button.setEnabled(
-            any(task_can_delegate(item, steering) for item in self.tasks.selectedItems())
-            and bool(self.selected_repo())
-            and process_idle
-        )
-        has_idle = any(
-            bool(self.tasks.topLevelItem(index).data(0, Qt.UserRole + 2))
-            and not bool(self.tasks.topLevelItem(index).data(0, Qt.UserRole + 1))
-            for index in range(self.tasks.topLevelItemCount())
-        )
-        self.delegate_all_button.setEnabled(
-            bool(self.selected_repo()) and has_idle and process_idle
-        )
-
-    def delegate_selected(self) -> None:
-        repo = self.selected_repo()
-        if not repo or self.delegate_process.state() != QProcess.NotRunning:
-            return
-        steering = self.steer_running_agents_enabled(repo)
-        numbers = [
-            item.data(0, Qt.UserRole)
-            for item in sorted(self.tasks.selectedItems(), key=self.tasks.indexOfTopLevelItem)
-            if task_can_delegate(item, steering)
-        ]
-        if not numbers:
-            return
-        self.delegate_prs = numbers
-        self.delegate_pr = numbers[0] if len(numbers) == 1 else ""
-        self.delegate_repo = repo
-        self.delegate_button.setEnabled(False)
-        self.delegate_all_button.setEnabled(False)
-        self.delegate_button.setText("Delegating…")
-        self.statusBar().showMessage(
-            "Delegating feedback for " + ", ".join(f"#{number}" for number in numbers) + "…"
-        )
-        self.delegate_process.setProgram(SCRIPT)
-        self.delegate_process.setArguments(
-            ["--repo", repo] + [arg for number in numbers for arg in ("--delegate", number)]
-        )
-        self.delegate_process.start()
-
-    def delegate_all_idle(self) -> None:
-        repo = self.selected_repo()
-        if not repo or self.delegate_process.state() != QProcess.NotRunning:
-            return
-        self.delegate_pr = ""
-        self.delegate_prs = []
-        self.delegate_repo = repo
-        self.delegate_button.setEnabled(False)
-        self.delegate_all_button.setEnabled(False)
-        self.delegate_all_button.setText("Delegating all…")
-        self.statusBar().showMessage("Delegating all reachable idle tasks…")
-        self.delegate_process.setProgram(SCRIPT)
-        self.delegate_process.setArguments(["--repo", repo, "--delegate-all"])
-        self.delegate_process.start()
-
-    def mark_delegation_running(self, number: str) -> None:
-        for index in range(self.tasks.topLevelItemCount()):
-            item = self.tasks.topLevelItem(index)
-            if item.data(0, Qt.UserRole) != number:
-                continue
-            agent = item.text(4).partition(" ")[0] or "Codex"
-            item.setText(4, f"{agent} Running")
-            item.setData(0, Qt.UserRole + 1, True)
-            break
-        self.update_delegate_button()
-
-    def delegate_finished(self, exit_code: int) -> None:
-        stdout = bytes(self.delegate_process.readAllStandardOutput()).decode(errors="replace")
-        stderr = bytes(self.delegate_process.readAllStandardError()).decode(errors="replace").strip()
-        self.delegate_button.setText("Delegate selected")
-        self.delegate_all_button.setText("Delegate all idle")
-        confirmed = set(re.findall(r"Delegation confirmed for PR #(\d+)\.", stdout))
-        for number in set(re.findall(r"PR #(\d+)", stdout)):
-            if (
-                self.selected_repo() == self.delegate_repo
-                and (number in confirmed
-                     or "for PR #" + number + " is already running" in stdout)
-            ):
-                self.mark_delegation_running(number)
-        if exit_code != 0:
-            self.update_delegate_button()
-            self.show_transient_status("Delegation failed", 6000)
-            QMessageBox.warning(
-                self,
-                "Delegation failed",
-                stderr or stdout.strip() or "Unknown delegation error",
-            )
-        elif len(self.delegate_prs) > 1:
-            self.update_delegate_button()
-            self.show_transient_status(
-                f"Delegated {len(confirmed)} of {len(self.delegate_prs)} selected PRs"
-            )
-        elif not self.delegate_pr:
-            self.update_delegate_button()
-            started = len(confirmed)
-            self.show_transient_status(
-                f"Started {started} idle agent task{'' if started == 1 else 's'}"
-            )
-        elif (
-            "already running" in stdout
-            or "started while routing" in stdout
-            or self.delegate_pr in confirmed
-        ):
-            if self.delegate_pr and self.selected_repo() == self.delegate_repo:
-                self.mark_delegation_running(self.delegate_pr)
-            if self.delegate_pr in confirmed:
-                self.show_transient_status(
-                    f"PR #{self.delegate_pr}: agent task started"
-                )
-            else:
-                self.show_transient_status(
-                    f"PR #{self.delegate_pr}: matching agent task is already running",
-                    6000,
-                )
-        else:
-            self.update_delegate_button()
-            self.show_transient_status(
-                f"PR #{self.delegate_pr}: delegation was not started",
-                6000,
-            )
-        self.refresh()
 
     def toggle_monitor(self) -> None:
         if self.monitor_pid() is not None:

@@ -24,14 +24,12 @@ gui_script="$script_dir/coderabbit-review-queue-gui.py"
 monitor_pid_file=''
 monitor_lock_file=''
 monitor_lock_fd=''
-routed_threads_file=''
 queue_order_file=''
 quota_expiry_file=''
 review_requests_file=''
 review_history_file=''
 check_quota_now_file=''
 quota_check_cancelled_file=''
-auto_delegate_file=''
 stop_when_empty_file=''
 ignore_drafts_file=''
 wait_for_other_bots_file=''
@@ -48,19 +46,6 @@ new_items_at_top_file=''
 requeued_items_at_top_file=''
 agent_host_file=''
 monitor_host_file=''
-delegated_prs_file=''
-delegation_prompt_mode_file=''
-delegation_prompt_template_file=''
-auto_merge_file=''
-merge_method_file=''
-delete_branch_file=''
-merge_after_delegation_file=''
-merge_after_approval_file=''
-merge_admin_file=''
-resolve_merge_conflicts_file=''
-archive_after_merge_file=''
-archived_heads_file=''
-pending_archives_file=''
 monitor_state_file=''
 monitor_wanted_file=''
 review_completion_file=''
@@ -94,21 +79,10 @@ completion_timeout_attempts=1440
 review_skipped_polls=24
 # How long a review on a replaced head gets to be cancelled.
 replaced_review_settle_seconds=120
-force_delegation=0
-force_local_agents=0
 force_local_monitor=0
-agent_mode_override=''
-delegation_prompt_mode_override=''
-delegation_prompt_template_override=''
 sound_path_override=''
 sound_path_overridden=0
 sound_volume_override=''
-auto_merge_override=''
-merge_method_override=''
-delete_branch_override=''
-merge_after_delegation_override=''
-merge_admin_override=''
-resolve_merge_conflicts_override=''
 empty_announced=0
 declare -A completed_review_heads=()
 declare -A review_watchers=()
@@ -123,9 +97,7 @@ source "$script_dir/lib/notifications.sh"
 source "$script_dir/lib/queue-state.sh"
 source "$script_dir/lib/reviews.sh"
 source "$script_dir/lib/agent-sessions.sh"
-source "$script_dir/lib/delegation.sh"
 source "$script_dir/lib/agent-progress.sh"
-source "$script_dir/lib/merging.sh"
 source "$script_dir/lib/monitor-host.sh"
 source "$script_dir/lib/cli.sh"
 
@@ -160,15 +132,9 @@ main() {
   local action='run'
   local completed_pr=''
   local selected_repo=''
-  local -a delegate_prs=()
   local excluded_authors=''
   local task_branch=''
   local task_head=''
-  local archive_branch=''
-  local archive_head=''
-  local archive_session=''
-  local codex_state_session=''
-  local merge_pr='' merge_head='' merge_method_arg='' merge_delete='0' merge_admin_arg='0'
   local move_target='' move_if_running=0 sync_host='' sync_direction=''
   local -a queue_order=()
   local web_port='' rename_target=''
@@ -219,19 +185,6 @@ main() {
         excluded_authors=$2
         shift 2
         ;;
-      --delegate)
-        (( $# >= 2 )) && [[ $2 =~ ^[0-9]+$ ]] || {
-          printf '%s\n' '--delegate requires a PR number.' >&2
-          return 2
-        }
-        action='delegate'
-        delegate_prs+=("$2")
-        shift 2
-        ;;
-      --delegate-all)
-        action='delegate-all'
-        shift
-        ;;
       --task-progress)
         (( $# >= 3 )) || {
           printf '%s\n' '--task-progress requires a branch and head SHA.' >&2
@@ -241,56 +194,6 @@ main() {
         task_branch=$2
         task_head=$3
         shift 3
-        ;;
-      --task-id)
-        (( $# >= 3 )) || {
-          printf '%s\n' '--task-id requires a branch and head SHA.' >&2
-          return 2
-        }
-        action='task-id'
-        task_branch=$2
-        task_head=$3
-        shift 3
-        ;;
-      --codex-session-state)
-        (( $# >= 2 )) || {
-          printf '%s\n' '--codex-session-state requires a session ID.' >&2
-          return 2
-        }
-        action='codex-session-state'
-        codex_state_session=$2
-        shift 2
-        ;;
-      --archive-task)
-        (( $# >= 3 )) || {
-          printf '%s\n' '--archive-task requires a branch and head SHA.' >&2
-          return 2
-        }
-        action='archive-task'
-        archive_branch=$2
-        archive_head=$3
-        shift 3
-        ;;
-      --archive-session)
-        (( $# >= 2 )) && [[ $2 =~ ^[0-9a-fA-F-]{36}$ ]] || {
-          printf '%s\n' '--archive-session requires a Codex session UUID.' >&2
-          return 2
-        }
-        action='archive-session'
-        archive_session=$2
-        shift 2
-        ;;
-      --agent-mode)
-        (( $# >= 2 )) && [[ $2 =~ ^(auto|codex|claude)$ ]] || {
-          printf '%s\n' '--agent-mode requires auto, codex, or claude.' >&2
-          return 2
-        }
-        agent_mode_override=$2
-        shift 2
-        ;;
-      --local-agents)
-        force_local_agents=1
-        shift
         ;;
       --local-monitor)
         force_local_monitor=1
@@ -348,64 +251,8 @@ main() {
           shift
         done
         ;;
-      --merge-now|--resolve-merge-conflicts)
-        (( $# >= 6 )) && [[ $2 =~ ^[0-9]+$ ]] \
-          && [[ $4 =~ ^(merge|squash|rebase)$ ]] && [[ $5 =~ ^[01]$ ]] \
-          && [[ $6 =~ ^[01]$ ]] || {
-          printf '%s\n' '--merge-now requires PR, head SHA, method, delete flag, and admin flag.' >&2
-          return 2
-        }
-        action=${1#--}
-        merge_pr=$2
-        merge_head=$3
-        merge_method_arg=$4
-        merge_delete=$5
-        merge_admin_arg=$6
-        shift 6
-        ;;
-      --resolve-merge-conflicts-setting)
-        (( $# >= 2 )) && [[ $2 =~ ^[01]$ ]] || return 2
-        resolve_merge_conflicts_override=$2
-        shift 2
-        ;;
-      --delegation-prompt-mode)
-        (( $# >= 2 )) && [[ $2 =~ ^(default|short|babysit|custom)$ ]] || {
-          printf '%s\n' '--delegation-prompt-mode requires default, short, babysit, or custom.' >&2
-          return 2
-        }
-        delegation_prompt_mode_override=$2
-        shift 2
-        ;;
-      --steer-running-agents-setting)
-        (( $# >= 2 )) && [[ $2 =~ ^[01]$ ]] || return 2
-        steer_running_agents_override=$2
-        shift 2
-        ;;
-      --delegation-prompt-template)
-        (( $# >= 2 )) || {
-          printf '%s\n' '--delegation-prompt-template requires text.' >&2
-          return 2
-        }
-        delegation_prompt_template_override=$2
-        shift 2
-        ;;
-      --auto-merge-setting)
-        (( $# >= 6 )) && [[ $2 =~ ^[01]$ ]] \
-          && [[ $3 =~ ^(merge|squash|rebase)$ ]] \
-          && [[ $4 =~ ^[01]$ ]] && [[ $5 =~ ^(0|1|agent)$ ]] \
-          && [[ $6 =~ ^[01]$ ]] || {
-          printf '%s\n' '--auto-merge-setting requires enabled, method, delete, post-delegation, and admin values.' >&2
-          return 2
-        }
-        auto_merge_override=$2
-        merge_method_override=$3
-        delete_branch_override=$4
-        merge_after_delegation_override=$5
-        merge_admin_override=$6
-        shift 6
-        ;;
       *)
-        printf 'Usage: %s [--repo OWNER/NAME] [--status|--gui|--web [PORT]|--list-repos|--play-notify-sound|--delegate PR|--set-excluded-authors LIST]\n' "$0" >&2
+        printf 'Usage: %s [--repo OWNER/NAME] [--status|--gui|--web [PORT]|--list-repos|--play-notify-sound|--set-excluded-authors LIST]\n' "$0" >&2
         return 2
         ;;
     esac
@@ -447,11 +294,10 @@ main() {
   fi
 
   # Commands about the monitor and its state run where the monitor runs.
-  local forward_status=0 forward_pr
+  local forward_status=0
   local -a forward_args=()
   case $action in
-    status | cached-status | delegate-all | monitor-info | stop-monitor | export-state) forward_args=("--$action") ;;
-    delegate) for forward_pr in "${delegate_prs[@]}"; do forward_args+=(--delegate "$forward_pr"); done ;;
+    status | cached-status | monitor-info | stop-monitor | export-state) forward_args=("--$action") ;;
     set-order) forward_args=(--set-order "${queue_order[@]}") ;;
     check-quota-now) forward_args=(--check-quota-now) ;;
     cancel-quota-check) forward_args=(--cancel-quota-check) ;;
@@ -482,30 +328,6 @@ main() {
     local_agent_task_progress "$task_branch" "$task_head"
     return 0
   fi
-  if [[ $action == task-id ]]; then
-    find_codex_session_id "$task_branch" "$task_head"
-    return $?
-  fi
-  if [[ $action == codex-session-state ]]; then
-    codex_session_state "$codex_state_session"
-    return 0
-  fi
-  if [[ $action == archive-task ]]; then
-    archive_matching_codex_thread "$archive_branch" "$archive_head"
-    return $?
-  fi
-  if [[ $action == archive-session ]]; then
-    archive_codex_session_if_idle "$archive_session"
-    return $?
-  fi
-  if [[ $action == merge-now ]]; then
-    merge_pr_now "$merge_pr" "$merge_head" "$merge_method_arg" "$merge_delete" "$merge_admin_arg"
-    return $?
-  fi
-  if [[ $action == resolve-merge-conflicts ]]; then
-    resolve_merge_conflicts "$merge_pr" "$merge_head" "$merge_method_arg" "$merge_delete" "$merge_admin_arg"
-    return $?
-  fi
 
   if [[ $action == set-excluded-authors ]]; then
     local temporary
@@ -534,14 +356,6 @@ main() {
     show_status 60
     return $?
   fi
-  if [[ $action == delegate ]]; then
-    delegate_pr_now "${delegate_prs[@]}"
-    return $?
-  fi
-  if [[ $action == delegate-all ]]; then
-    delegate_all_now
-    return $?
-  fi
 
   local host
   host=$(monitor_host) || return 2
@@ -559,13 +373,7 @@ main() {
   : >"$monitor_wanted_file"
   write_monitor_state idle
 
-  # Agent and merge work is independent of CodeRabbit's review quota. Process
-  # it once before a cached quota window can put the monitor to sleep.
-  state=$(monitor_snapshot)
-  prune_state_files "$state"
-  route_all_unresolved_async "$state"
-  process_approval_actions_async "$state"
-  process_thread_archives_async "$state"
+  prune_state_files "$(monitor_snapshot)"
 
   quota_expiry=$(shared_expiry)
   now=$(date -u +%s)
@@ -575,12 +383,8 @@ main() {
   fi
 
 while true; do
-  agent_progress_cache=()
   state=$(monitor_snapshot)
-  route_all_unresolved_async "$state"
-  process_approval_actions_async "$state"
-  process_thread_archives_async "$state"
-  load_stale_rows "$state" 1
+  load_stale_rows "$state"
 
   if (( ${#stale[@]} == 0 )); then
     if (( deferred_review_count > 0 )); then
@@ -610,7 +414,7 @@ while true; do
   wait_until "$expiry"
 
   state=$(monitor_snapshot)
-  load_stale_rows "$state" 1
+  load_stale_rows "$state"
   if (( ${#stale[@]} == 0 )); then
     (( deferred_review_count > 0 || ${#review_watchers[@]} > 0 )) && continue
     if wait_on_empty_queue; then
@@ -632,7 +436,7 @@ while true; do
   write_monitor_state checking "$quota_pr" "$quota_title"
 
   state=$(monitor_snapshot)
-  load_stale_rows "$state" 1
+  load_stale_rows "$state"
   if (( ${#stale[@]} == 0 )); then
     continue
   fi
@@ -670,9 +474,8 @@ while true; do
   # The quota query can take long enough for the GUI order to change, or for
   # a PR to be approved, reviewed or merged. Recheck both with fresh GitHub
   # state before choosing which PR receives the available slot.
-  agent_progress_cache=()
   state=$(monitor_snapshot)
-  load_stale_rows "$state" 1
+  load_stale_rows "$state"
   if (( ${#stale[@]} == 0 )); then
     continue
   fi

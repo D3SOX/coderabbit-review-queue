@@ -39,9 +39,10 @@ requests.
   for CodeRabbit to answer a check, **Cancel CodeRabbit check** stops waiting,
   and the next check asks again.
 - Shows pending and in-progress reviews separately from finished reviews,
-  approvals, unresolved feedback, CI check status, and matching agent-task
-  progress. Queue order, the last status, and unexpired review windows
-  survive an app restart.
+  approvals, unresolved feedback, CI check status, and the progress of the
+  Codex or Claude task that works on the PR, on this device or on an SSH host.
+  Queue order, the last status, and unexpired review windows survive an app
+  restart.
 - Runs separate monitors for separate repositories, on this device or on
   another one over SSH, and refuses to run two for the same repository. The GUI
   can start, stop, and move them; the tray icon shows the time to the next window, running reviews,
@@ -54,18 +55,6 @@ requests.
   projects…** sets the order of both lists; newly found repositories go last.
 - Shows the images from a PR's description in a grid when you hover its row in
   either table.
-- Can delegate unresolved feedback to an idle Codex or Claude task, including
-  tasks on an SSH host selected from your SSH config. Codex sessions started by
-  the CLI or T3 Code are supported. You can delegate one PR or all reachable,
-  idle tasks from the finished-reviews table.
-- Lets each repository choose a delegation prompt: the full review workflow,
-  “resolve review and stop,” continued babysitting, or a custom template with
-  PR and review-thread placeholders.
-- Offers optional approval actions: guarded merges after CodeRabbit approval,
-  or an agent-led merge after a delegated fix. Choose whether that fix needs
-  another CodeRabbit review, needs none, or lets the agent decide. Merge commit,
-  squash, and rebase are supported; branch deletion and `--admin` are optional.
-  GitHub auto-merge is never enabled. Codex tasks can be archived after merge.
 - Retries transient GitHub failures and pauses near GitHub API quota limits.
   Desktop notifications are grouped by outcome; the review-available sound can
   be changed, previewed, or disabled, with volume defaulting to 30%.
@@ -82,10 +71,8 @@ Required:
 Recommended:
 
 - `notify-send` from libnotify for desktop notifications
-- Codex CLI for Codex delegation; Codex Desktop or T3 Code if they own your tasks
-- Claude Code for Claude delegation; Claude Desktop if it owns your tasks
-- Passwordless SSH and an installed queue on the chosen agent host only when
-  using remote task detection, delegation, or merging
+- Passwordless SSH and an installed queue on the other device, only for agent
+  tasks or monitors that run there
 
 The GitHub token remains managed by `gh`; the tool does not read or store it.
 
@@ -159,7 +146,7 @@ coderabbit-review-queue --repo OWNER/REPOSITORY --set-excluded-authors ''
 The command saves the setting and exits. Running monitors pick it up on their
 next refresh. Usernames are case-insensitive; `dependabot[bot]` and
 `app/dependabot` also work. Exclusions apply to the review queue, active-review
-list, and unresolved-feedback delegation. They do not cancel an ongoing review.
+list, and finished reviews. They do not cancel an ongoing review.
 An empty saved list overrides the defaults. The old `[pull]` title filter is
 replaced by these author settings.
 
@@ -175,11 +162,10 @@ Repository discovery uses GitHub App installation information visible to the
 authenticated account and leaves out archived repositories. An
 `OWNER/REPOSITORY` value can also be entered manually.
 
-Automatic delegation is disabled by default. For each repository, choose Auto
-(Codex + Claude), Codex only, or Claude only. Auto prefers Codex when both are
-available. The **Agent host** dialog lists
-hosts from `~/.ssh/config`, or you can leave it on Local. The queue uses that
-host for task lookup, delegation, and `gh pr merge`.
+The finished-reviews table shows the matching Codex or Claude task of each PR
+with open feedback or an approval. The **Agent host** dialog lists hosts from
+`~/.ssh/config`, or you can leave it on Local. The queue looks up tasks on that
+host. It only reads them: it never messages an agent or merges a PR.
 
 **Move monitor…** runs a repository's monitor on another device from
 `~/.ssh/config`, or brings it back. The queue must be installed there. Moving
@@ -206,26 +192,6 @@ offers to move the repository's settings, queue, and monitor to the new name,
 on this device and on the monitor's device. Do the same in the window on each
 other device you use, or run
 `coderabbit-review-queue --repo OLD/NAME --rename-repo NEW/NAME` there.
-
-T3 Code delegations are sent through its running local server so turns also
-appear in the T3 app. If its CLI is not on `PATH`, set `T3CODE_CLI` on the
-agent host to the executable or its `bin.mjs` bundle.
-
-**Delegation prompt** also contains **Steer running agents**, enabled by default.
-It delivers feedback into the active turn for T3 v2 and Codex Desktop/CLI tasks
-on a reachable shared app-server. Other tasks, including Claude, must be idle.
-Turn steering off to wait for idle; the queue rechecks that the PR is open before
-delegating. The button below finished reviews is **Delegate / steer selected**.
-
-Automatic merging and task archiving are off by default. Configure them per
-repository in **Configure approval actions**. Before merging, the queue's
-merge guard checks the live PR head, CI (including workflow runs that have not
-started yet), review states, and unresolved review threads, including feedback
-from other bots. CodeRabbit nitpicks and outside-diff findings in a review body
-can't be resolved like threads, so they count as handled once someone answers
-with a PR comment after that review. If those checks fail, it does not merge.
-An approved PR whose agent task is still running merges after the agent stops. Archiving waits until a merge is confirmed and the matching Codex task
-is idle.
 
 ### Web page
 
@@ -256,24 +222,23 @@ The source contains no account identifiers, credentials, analytics, or
 telemetry.
 
 GitHub access goes through the authenticated `gh` CLI. CodeRabbit is controlled
-through comments and statuses on GitHub. Optional agent integration uses the
-selected host over SSH, the agent CLIs, or T3 Code's loopback server.
+through comments and statuses on GitHub. Agent tasks on another device are looked
+up over SSH.
 
 The GUI downloads project icons through `gh` from each repository's default
 branch and caches them under the XDG state directory. Hovering a PR loads its
 description through `gh` and downloads its images from GitHub's image hosts.
 The GUI keeps their thumbnails in a temporary directory until it exits.
 
-For optional Codex and Claude integration, the tool scans session metadata to
-match a PR branch or head commit to a task. Agent session files stay where their
-apps store them, but the queue's local status cache can include task titles and
-latest-progress snippets. Automatic delegation resumes sessions according to
-the selected mode.
+To match a PR branch or head commit to a Codex or Claude task, the tool scans the
+session metadata of Codex, Claude Code, and T3 Code. Agent session files stay
+where their apps store them, but the queue's local status cache can include task
+titles and latest-progress snippets.
 
 Runtime state can include:
 
 - repository names and queue order
-- PR metadata, commit hashes, review-thread IDs, and cached status text
+- PR metadata, commit hashes, and cached status text
 - quota reset timestamps and per-repository settings
 
 That state stays under the XDG state directory and should not be committed or

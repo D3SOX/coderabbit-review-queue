@@ -29,7 +29,7 @@ class InstalledIconTests(unittest.TestCase):
             for filename in ('coderabbit-review-queue', 'coderabbit-review-queue-gui.py',
                              'queue_gui_common.py', 'queue_gui_settings.py',
                              'queue_gui_status.py', 'queue_gui_tray.py', 'lib/queue-state.sh', 'lib/coderabbit-checks.jq',
-                             't3-delegate.py', 'codex-steer.py', 'claude-steer.py', 'coderabbit-logomark.svg',
+                             't3-tasks.py', 'claude-owner.py', 'coderabbit-logomark.svg',
                              'coderabbit-review-queue-web.py', 'queue_gui_icons.py', 'queue_icon_detection.py'):
                 with self.subTest(runtime_file=filename):
                     self.assertTrue((app_dir / filename).is_file())
@@ -49,9 +49,8 @@ class InstalledIconTests(unittest.TestCase):
                 capture_output=True, text=True,
             )
             self.assertEqual(removed.returncode, 0, removed.stdout + removed.stderr)
-            self.assertFalse((app_dir / 't3-delegate.py').exists())
-            self.assertFalse((app_dir / 'codex-steer.py').exists())
-            self.assertFalse((app_dir / 'claude-steer.py').exists())
+            self.assertFalse((app_dir / 't3-tasks.py').exists())
+            self.assertFalse((app_dir / 'claude-owner.py').exists())
             self.assertFalse((app_dir / 'lib').exists())
             self.assertFalse(unit.exists())
             self.assertFalse(monitors_unit.exists())

@@ -9,7 +9,7 @@ from unittest.mock import Mock, patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QDateTime, QProcess, Qt
-from PySide6.QtWidgets import QApplication, QDialog
+from PySide6.QtWidgets import QApplication, QTreeWidgetItem
 
 import importlib.util
 
@@ -48,8 +48,8 @@ class ReviewRequestRefreshTests(unittest.TestCase):
                     window, 'example/repo', 'monitor-state.tsv')
                 self.assertEqual(path, mirror / 'example__repo-monitor-state.tsv')
                 setting = queue_gui_monitor_host.MonitorHostMixin.repo_state_file(
-                    window, 'example/repo', 'auto-merge')
-                self.assertEqual(setting, root / 'example__repo-auto-merge')
+                    window, 'example/repo', 'ignore-drafts')
+                self.assertEqual(setting, root / 'example__repo-ignore-drafts')
                 queue_gui_monitor_host.MonitorHostMixin.write_remote_mirror(window, 'example/repo', {
                     'monitor-state.tsv': {'text': 'waiting\t\t\t0\n', 'mtime': 1000},
                 })
@@ -114,22 +114,6 @@ class ReviewRequestRefreshTests(unittest.TestCase):
         self.assertIsNone(
             queue_gui_monitor_host.MonitorHostMixin.remote_monitor_pid(window, 'example/repo'))
 
-    def test_claude_delegation_is_running_only_after_delivery_confirmation(self):
-        for confirmed in (True, False):
-            with self.subTest(confirmed=confirmed):
-                window = Mock()
-                window.delegate_pr = '42'
-                window.delegate_prs = ['42']
-                window.delegate_repo = 'example/repo'
-                window.selected_repo.return_value = 'example/repo'
-                output = 'Routing unresolved CodeRabbit review on PR #42 to Claude session session.\n'
-                if confirmed:
-                    output += 'Delegation confirmed for PR #42.\n'
-                window.delegate_process.readAllStandardOutput.return_value = output.encode()
-                window.delegate_process.readAllStandardError.return_value = b''
-                queue_gui.QueueWindow.delegate_finished(window, 0)
-                self.assertEqual(window.mark_delegation_running.called, confirmed)
-
     def test_header_menu_hides_columns_and_remembers_them(self):
         app = QApplication.instance() or QApplication([])
         from PySide6.QtCore import QPoint
@@ -181,36 +165,10 @@ class ReviewRequestRefreshTests(unittest.TestCase):
                              [True, True, True, False, True])
             window.close()
 
-    def test_finished_reviews_support_ctrl_and_shift_selection(self):
-        app = QApplication.instance() or QApplication([])
-        from PySide6.QtTest import QTest
-        with patch.object(queue_gui.QueueWindow, 'load_cached_repos', return_value=True):
-            window = queue_gui.QueueWindow()
-        try:
-            self.assertEqual(window.tasks.selectionMode(), window.queue.selectionMode())
-            window.tasks.resize(600, 200)
-            for number in range(4):
-                window.tasks.addTopLevelItem(queue_gui.QTreeWidgetItem([str(number)]))
-            window.show()
-            app.processEvents()
-            def click(index, modifiers=Qt.NoModifier):
-                point = window.tasks.visualItemRect(window.tasks.topLevelItem(index)).center()
-                QTest.mouseClick(window.tasks.viewport(), Qt.LeftButton, modifiers, point)
-            click(0)
-            click(2, Qt.ControlModifier)
-            self.assertEqual({item.text(0) for item in window.tasks.selectedItems()}, {'0', '2'})
-            click(3, Qt.ShiftModifier)
-            self.assertEqual({item.text(0) for item in window.tasks.selectedItems()}, {'0', '2', '3'})
-        finally:
-            window.hide()
-            window.deleteLater()
-            app.processEvents()
-
     def test_finished_refresh_preserves_selection_and_current_without_scrolling(self):
         app = QApplication.instance() or QApplication([])
         window = Mock()
         window.tasks = queue_gui.QTreeWidget()
-        window.tasks.setSelectionMode(queue_gui.QTreeWidget.ExtendedSelection)
         window.tasks.resize(400, 120)
         window.tasks.show()
         window.monitor_activity = None
@@ -223,90 +181,16 @@ class ReviewRequestRefreshTests(unittest.TestCase):
         try:
             refresh(range(40))
             window.tasks.setCurrentItem(window.tasks.topLevelItem(30))
-            window.tasks.topLevelItem(35).setSelected(True)
             window.tasks.verticalScrollBar().setValue(10)
             before = window.tasks.itemAt(5, 0).data(0, Qt.UserRole)
             refresh([99] + list(reversed(range(40))))
-            self.assertEqual({i.data(0, Qt.UserRole) for i in window.tasks.selectedItems()}, {'30', '35'})
+            self.assertEqual({i.data(0, Qt.UserRole) for i in window.tasks.selectedItems()}, {'30'})
             self.assertEqual(window.tasks.currentItem().data(0, Qt.UserRole), '30')
             self.assertEqual(window.tasks.itemAt(5, 0).data(0, Qt.UserRole), before)
             refresh(n for n in range(40) if n != 30)
-            self.assertEqual({i.data(0, Qt.UserRole) for i in window.tasks.selectedItems()}, {'35'})
-            self.assertEqual(window.tasks.currentItem().data(0, Qt.UserRole), '35')
-            window.tasks.clearSelection()
-            refresh(range(40))
             self.assertFalse(window.tasks.selectedItems())
         finally:
             window.tasks.close()
-
-    def test_delegate_selected_uses_only_eligible_selected_prs(self):
-        app = QApplication.instance() or QApplication([])
-        window = Mock()
-        window.tasks = queue_gui.QTreeWidget()
-        window.tasks.setSelectionMode(queue_gui.QTreeWidget.ExtendedSelection)
-        window.delegate_button = queue_gui.QPushButton()
-        window.delegate_all_button = queue_gui.QPushButton()
-        window.selected_repo.return_value = 'example/repo'
-        window.delegate_process.state.return_value = QProcess.NotRunning
-        window.steer_running_agents_enabled.return_value = True
-        for number, actionable, running, steerable in (
-            ('1', True, False, False), ('2', True, False, False),
-            ('3', True, True, True), ('4', False, False, False),
-            ('5', True, True, False),
-        ):
-            item = queue_gui.QTreeWidgetItem([number])
-            for role, value in enumerate((number, running, actionable, steerable)):
-                item.setData(0, Qt.UserRole + role, value)
-            window.tasks.addTopLevelItem(item)
-            item.setSelected(number != '1')
-        queue_gui.QueueWindow.update_delegate_button(window)
-        self.assertTrue(window.delegate_button.isEnabled())
-        queue_gui.QueueWindow.delegate_selected(window)
-        self.assertEqual(window.delegate_prs, ['2', '3'])
-        self.assertEqual(window.delegate_repo, 'example/repo')
-        window.delegate_process.setArguments.assert_called_once_with(
-            ['--repo', 'example/repo', '--delegate', '2', '--delegate', '3'])
-        self.assertFalse(window.delegate_button.isEnabled())
-        self.assertFalse(window.delegate_all_button.isEnabled())
-        window.steer_running_agents_enabled.return_value = False
-        queue_gui.QueueWindow.delegate_selected(window)
-        self.assertEqual(window.delegate_prs, ['2'])
-        window.delegate_process.state.return_value = QProcess.Running
-        window.delegate_process.start.reset_mock()
-        queue_gui.QueueWindow.update_delegate_button(window)
-        queue_gui.QueueWindow.delegate_selected(window)
-        self.assertFalse(window.delegate_button.isEnabled())
-        window.delegate_process.start.assert_not_called()
-        window.delegate_process.state.return_value = QProcess.NotRunning
-        window.tasks.clearSelection()
-        queue_gui.QueueWindow.update_delegate_button(window)
-        self.assertFalse(window.delegate_button.isEnabled())
-        window.delegate_process.start.reset_mock()
-        queue_gui.QueueWindow.delegate_selected(window)
-        window.delegate_process.start.assert_not_called()
-        app.processEvents()
-
-    def test_batch_delegation_confirms_only_delivered_prs_in_original_repository(self):
-        for current_repo, exit_code in (('example/repo', 0), ('other/repo', 0), ('example/repo', 1)):
-            window = Mock()
-            window.delegate_repo = 'example/repo'
-            window.selected_repo.return_value = current_repo
-            window.delegate_pr = ''
-            window.delegate_prs = ['1', '2']
-            window.delegate_process.readAllStandardOutput.return_value = (
-                b'Delegation confirmed for PR #1.\nRouting PR #2.\n')
-            window.delegate_process.readAllStandardError.return_value = b''
-            with patch.object(queue_gui.QMessageBox, 'warning') as warning:
-                queue_gui.QueueWindow.delegate_finished(window, exit_code)
-            self.assertEqual(warning.called, exit_code != 0)
-            if current_repo == window.delegate_repo:
-                window.mark_delegation_running.assert_called_once_with('1')
-            else:
-                window.mark_delegation_running.assert_not_called()
-            if exit_code == 0:
-                window.show_transient_status.assert_called_with('Delegated 1 of 2 selected PRs')
-            else:
-                window.show_transient_status.assert_called_with('Delegation failed', 6000)
 
     def test_monitor_activity_does_not_starve_successful_status_updates(self):
         window = Mock()
@@ -361,60 +245,6 @@ class ReviewRequestRefreshTests(unittest.TestCase):
                 self.assertEqual(seen, {'device': device, 'all': True, 'checked': ['example/two']})
         app.processEvents()
 
-    def test_delegation_dialog_saves_repository_steering_preference(self):
-        app = QApplication.instance() or QApplication([])
-        class SaveDialog(queue_gui_settings.QDialog):
-            def __init__(self, _parent):
-                super().__init__()
-
-            def exec(self):
-                steering = next(box for box in self.findChildren(queue_gui_settings.QCheckBox)
-                                if box.text() == "Steer running agents")
-                assert steering.isChecked()
-                steering.setChecked(False)
-                return SaveDialog.Accepted
-
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            window = Mock()
-            window.selected_repo.return_value = "example/repo"
-            window.delegation_prompt_settings.return_value = ("short", "")
-            window.delegation_prompt_mode_file.return_value = root / "prompt-mode"
-            window.steer_running_agents_file = lambda repo: root / (repo.replace('/', '__') + '-steer-running-agents')
-            window.steer_running_agents_enabled = lambda repo: queue_gui.QueueWindow.steer_running_agents_enabled(window, repo)
-            self.assertTrue(window.steer_running_agents_enabled("example/repo"))
-            with patch.object(queue_gui_settings, "STATE_ROOT", root), \
-                 patch.object(queue_gui_settings, "QDialog", SaveDialog):
-                queue_gui.QueueWindow.configure_delegation_prompt(window)
-            self.assertFalse(window.steer_running_agents_enabled("example/repo"))
-            self.assertTrue(window.steer_running_agents_enabled("other/repo"))
-            window.update_delegate_button.assert_called_once()
-        app.processEvents()
-
-    def test_selected_running_t3_task_can_be_steered_but_not_bulk_delegated(self):
-        app = QApplication.instance() or QApplication([])
-        window = Mock()
-        window.tasks = queue_gui.QTreeWidget()
-        window.monitor_activity = None
-        window.selected_repo.return_value = "example/repo"
-        window.delegate_process.state.return_value = QProcess.NotRunning
-        window.delegate_button = queue_gui.QPushButton()
-        window.delegate_all_button = queue_gui.QPushButton()
-        for steerable in (False, True):
-            status = "Finished CodeRabbit reviews:\n  #1 PR\n    Result: 2 unresolved\n    Agent task: Codex Running" + (" (steerable)" if steerable else "") + "\tTask\tWorking\n"
-            queue_gui.QueueWindow.populate_tasks(window, status)
-            window.tasks.setCurrentItem(window.tasks.topLevelItem(0))
-            queue_gui.QueueWindow.update_delegate_button(window)
-            self.assertEqual(window.delegate_button.isEnabled(), steerable)
-            self.assertFalse(window.delegate_all_button.isEnabled())
-            self.assertEqual(window.delegate_button.text(), "Delegate / steer selected")
-            window.steer_running_agents_enabled.return_value = False
-            queue_gui.QueueWindow.update_delegate_button(window)
-            self.assertFalse(window.delegate_button.isEnabled())
-            self.assertEqual(window.delegate_button.text(), "Delegate selected")
-            window.steer_running_agents_enabled.return_value = True
-        app.processEvents()
-
     def test_refresh_keeps_visible_pr_when_rows_above_change(self):
         app = QApplication.instance() or QApplication([])
         for table, pixel_scroll in (("queue", False), ("tasks", False), ("queue", True), ("tasks", True)):
@@ -462,7 +292,7 @@ class ReviewRequestRefreshTests(unittest.TestCase):
         window.finished_review_numbers = set()
         window.approved_review_numbers = set()
         for n in range(40):
-            item = queue_gui.QTreeWidgetItem([str(n), f"PR {n}", "Queued"])
+            item = QTreeWidgetItem([str(n), f"PR {n}", "Queued"])
             item.setData(0, Qt.UserRole, str(n))
             item.setData(0, Qt.UserRole + 1, "Queued")
             window.queue.addTopLevelItem(item)
@@ -544,7 +374,7 @@ class ReviewRequestRefreshTests(unittest.TestCase):
             window.queue_order_file.return_value = order_file
             # The monitor checks #3, so the window shows it first.
             for number, status in (("3", "Checking availability"), ("2", "Queued"), ("1", "Queued")):
-                item = queue_gui.QTreeWidgetItem([f"#{number}", "", status])
+                item = QTreeWidgetItem([f"#{number}", "", status])
                 item.setData(0, Qt.UserRole, number)
                 item.setData(0, Qt.UserRole + 1, status)
                 window.queue.addTopLevelItem(item)
@@ -653,9 +483,9 @@ class ReviewRequestRefreshTests(unittest.TestCase):
         container.setLayout(row)
         badge = row.itemAt(1).widget()
         for n in range(5):
-            tree.addTopLevelItem(queue_gui.QTreeWidgetItem([str(n)]))
+            tree.addTopLevelItem(QTreeWidgetItem([str(n)]))
         self.assertTrue(badge.isHidden())
-        tree.addTopLevelItem(queue_gui.QTreeWidgetItem(["5"]))
+        tree.addTopLevelItem(QTreeWidgetItem(["5"]))
         self.assertFalse(badge.isHidden())
         self.assertEqual(badge.text(), "6")
         tree.takeTopLevelItem(0)
@@ -729,7 +559,7 @@ class ReviewRequestRefreshTests(unittest.TestCase):
                 window.queue.setSelectionMode(queue_gui.QTreeWidget.ExtendedSelection)
                 window.queue.resize(400, 120)
                 for number in range(30):
-                    item = queue_gui.QTreeWidgetItem([str(number)])
+                    item = QTreeWidgetItem([str(number)])
                     item.setData(0, Qt.UserRole + 1, "Queued")
                     window.queue.addTopLevelItem(item)
                 window.queue.show()
@@ -768,7 +598,7 @@ class ReviewRequestRefreshTests(unittest.TestCase):
                 window.queue = queue_gui.QTreeWidget()
                 window.queue.setSelectionMode(queue_gui.QTreeWidget.ExtendedSelection)
                 for number in range(5):
-                    item = queue_gui.QTreeWidgetItem([f"#{number}", "Title", "Queued"])
+                    item = QTreeWidgetItem([f"#{number}", "Title", "Queued"])
                     item.setData(0, Qt.UserRole, str(number))
                     item.setData(0, Qt.UserRole + 1, "Queued")
                     window.queue.addTopLevelItem(item)
@@ -795,7 +625,7 @@ class ReviewRequestRefreshTests(unittest.TestCase):
         window.queue = queue_gui.QTreeWidget()
         window.queue.setSelectionMode(queue_gui.QTreeWidget.ExtendedSelection)
         for number, status in enumerate(("In progress", "Queued", "Queued")):
-            item = queue_gui.QTreeWidgetItem([str(number), "Title", status])
+            item = QTreeWidgetItem([str(number), "Title", status])
             item.setData(0, Qt.UserRole + 1, status)
             window.queue.addTopLevelItem(item)
         window.queue.topLevelItem(1).setSelected(True)
@@ -882,84 +712,14 @@ class ReviewRequestRefreshTests(unittest.TestCase):
         self.assertTrue(queue_gui_common.APP_ICON_PATH.is_file())
         self.assertFalse(queue_gui.app_icon().isNull())
 
-    def test_delegated_review_mode_preserves_saved_choice(self):
-        with tempfile.TemporaryDirectory() as directory:
-            setting = Path(directory) / "merge-after-delegation"
-            window = Mock()
-            window.merge_after_delegation_file.return_value = setting
-            self.assertEqual(
-                queue_gui.QueueWindow.post_delegation_review_mode(window, "example/repo"),
-                "1",
-            )
-            setting.write_text("0\n")
-            self.assertEqual(
-                queue_gui.QueueWindow.post_delegation_review_mode(window, "example/repo"),
-                "0",
-            )
-            setting.write_text("agent\n")
-            self.assertEqual(
-                queue_gui.QueueWindow.post_delegation_review_mode(window, "example/repo"),
-                "agent",
-            )
-
-    def test_approval_dialog_saves_agent_review_choice(self):
-        app = QApplication.instance() or QApplication([])
-        with tempfile.TemporaryDirectory() as directory:
-            window = queue_gui.QMainWindow()
-            window.selected_repo = lambda: "example/repo"
-            window.show_transient_status = Mock()
-            for name in (
-                "auto_merge_file", "merge_method_file", "delete_branch_file",
-                "merge_after_delegation_file", "merge_after_approval_file",
-                "merge_admin_file", "archive_after_merge_file", "resolve_merge_conflicts_file",
-            ):
-                setattr(window, name, lambda repo, name=name: Path(directory) / name)
-            window.post_delegation_review_mode = lambda repo: (
-                queue_gui.QueueWindow.post_delegation_review_mode(window, repo)
-            )
-
-            def choose_agent(dialog):
-                conflict_box = next(
-                    box for box in dialog.findChildren(queue_gui.QCheckBox)
-                    if 'resolve merge conflicts' in box.text()
-                )
-                self.assertTrue(conflict_box.isChecked())
-                self.assertFalse(conflict_box.isEnabled())
-                enabled_box = next(
-                    box for box in dialog.findChildren(queue_gui.QCheckBox)
-                    if box.text() == 'Automatically merge pull requests'
-                )
-                enabled_box.setChecked(True)
-                self.assertTrue(conflict_box.isEnabled())
-                conflict_box.setChecked(False)
-                review_select = next(
-                    combo for combo in dialog.findChildren(queue_gui.QComboBox)
-                    if combo.findData("agent") >= 0
-                )
-                self.assertEqual(review_select.count(), 3)
-                review_select.setCurrentIndex(review_select.findData("agent"))
-                return QDialog.Accepted
-
-            with patch.object(QDialog, "exec", choose_agent):
-                queue_gui.QueueWindow.configure_auto_merge(window)
-
-            self.assertEqual(
-                (Path(directory) / "merge_after_delegation_file").read_text(),
-                "agent\n",
-            )
-            self.assertEqual(
-                (Path(directory) / "resolve_merge_conflicts_file").read_text(), "0\n"
-            )
-            app.processEvents()
-
     def test_switch_to_uncached_repository_clears_both_tables_before_refresh(self):
         app = QApplication.instance() or QApplication([])
         with tempfile.TemporaryDirectory() as directory:
             window = Mock()
             window.queue = queue_gui.QTreeWidget()
             window.tasks = queue_gui.QTreeWidget()
-            window.queue.addTopLevelItem(queue_gui.QTreeWidgetItem(["#1", "old queue"]))
-            window.tasks.addTopLevelItem(queue_gui.QTreeWidgetItem(["#2", "old review"]))
+            window.queue.addTopLevelItem(QTreeWidgetItem(["#1", "old queue"]))
+            window.tasks.addTopLevelItem(QTreeWidgetItem(["#2", "old review"]))
             window.status_cache_file.return_value = Path(directory) / "uncached-status.txt"
             window.load_cached_status = lambda repo: queue_gui.QueueWindow.load_cached_status(window, repo)
             window.active_reviews = [("1", "old queue")]
@@ -1060,8 +820,8 @@ class ReviewRequestRefreshTests(unittest.TestCase):
             window = queue_gui.QueueWindow()
         window.repo_combo.setEditText("old/repo")
         window.displayed_repo = "old/repo"
-        window.queue.addTopLevelItem(queue_gui.QTreeWidgetItem(["#42", "old PR"]))
-        window.tasks.addTopLevelItem(queue_gui.QTreeWidgetItem(["#43", "old review"]))
+        window.queue.addTopLevelItem(QTreeWidgetItem(["#42", "old PR"]))
+        window.tasks.addTopLevelItem(QTreeWidgetItem(["#43", "old review"]))
 
         window.repo_combo.setEditText("new/repo")
 
@@ -1333,22 +1093,6 @@ class ReviewRequestRefreshTests(unittest.TestCase):
 
             self.assertEqual(settings, ("/tmp/complete.oga", 100))
 
-    def test_babysit_delegation_prompt_mode_is_preserved(self):
-        with tempfile.TemporaryDirectory() as directory:
-            mode_file = Path(directory) / "prompt-mode"
-            custom_file = Path(directory) / "prompt-custom"
-            mode_file.write_text("babysit\n")
-            window = Mock()
-            window.delegation_prompt_mode_file.return_value = mode_file
-            window.delegation_prompt_template_file.return_value = custom_file
-
-            mode, custom = queue_gui.QueueWindow.delegation_prompt_settings(
-                window, "example/repo"
-            )
-
-            self.assertEqual(mode, "babysit")
-            self.assertEqual(custom, "")
-
     def test_zombie_monitor_is_not_considered_running(self):
         self.assertFalse(queue_gui_common.proc_stat_is_running("1040817 (bash) Z 1 2 3"))
         self.assertTrue(queue_gui_common.proc_stat_is_running("1040817 (bash) S 1 2 3"))
@@ -1404,7 +1148,7 @@ class ReviewRequestRefreshTests(unittest.TestCase):
         window.repo_combo.addItems(["first/repo", "second/repo"])
         window.repo_combo.blockSignals(False)
         window.displayed_repo = "first/repo"
-        window.queue.addTopLevelItem(queue_gui.QTreeWidgetItem(["#42", "old PR"]))
+        window.queue.addTopLevelItem(QTreeWidgetItem(["#42", "old PR"]))
         window.hide()
         try:
             window.tray_icon.contextMenu().aboutToShow.emit()
@@ -1765,7 +1509,7 @@ class ReviewRequestRefreshTests(unittest.TestCase):
             window.queue = queue_gui.QTreeWidget()
             window.tasks = queue_gui.QTreeWidget()
             window.queue.addTopLevelItem(
-                queue_gui.QTreeWidgetItem(["#1535", "Finished PR", "In progress"])
+                QTreeWidgetItem(["#1535", "Finished PR", "In progress"])
             )
             window.queue.topLevelItem(0).setData(0, Qt.UserRole, "1535")
             window.active_reviews = [("1535", "Finished PR")]
@@ -1973,7 +1717,6 @@ class ReviewRequestRefreshTests(unittest.TestCase):
 
         window = Mock()
         window.tasks = queue_gui.QTreeWidget()
-        window.update_delegate_button = Mock()
         queue_gui.QueueWindow.populate_tasks(
             window,
             """Finished CodeRabbit reviews:
@@ -1999,7 +1742,6 @@ class ReviewRequestRefreshTests(unittest.TestCase):
             window.tasks.topLevelItem(index) for index in range(4)
         )
         self.assertEqual(approved.text(2), "Approved")
-        self.assertFalse(approved.data(0, Qt.UserRole + 2))
         self.assertEqual(approved.text(3), "12/12 checks")
         self.assertEqual(feedback.text(2), "2 unresolved")
         self.assertEqual(feedback.text(3), "4/12 checks")
@@ -2012,27 +1754,6 @@ class ReviewRequestRefreshTests(unittest.TestCase):
         self.assertEqual(waiting.icon(3).cacheKey(), check_icon("pending").cacheKey())
         self.assertEqual(unchecked.text(3), "—")
         self.assertTrue(unchecked.icon(3).isNull())
-        self.assertTrue(feedback.data(0, Qt.UserRole + 2))
-        app.processEvents()
-
-    def test_successful_delegation_immediately_marks_task_running(self):
-        app = QApplication.instance() or QApplication([])
-        window = Mock()
-        window.tasks = queue_gui.QTreeWidget()
-        item = queue_gui.QTreeWidgetItem(
-            ["#1292", "fix menus", "1 unresolved", "—", "Codex Idle", "task", ""]
-        )
-        item.setData(0, Qt.UserRole, "1292")
-        item.setData(0, Qt.UserRole + 1, False)
-        item.setData(0, Qt.UserRole + 2, True)
-        window.tasks.addTopLevelItem(item)
-        window.update_delegate_button = Mock()
-
-        queue_gui.QueueWindow.mark_delegation_running(window, "1292")
-
-        self.assertEqual(item.text(4), "Codex Running")
-        self.assertTrue(item.data(0, Qt.UserRole + 1))
-        window.update_delegate_button.assert_called_once_with()
         app.processEvents()
 
     def test_live_review_state_keeps_pr_at_top_of_queue(self):
@@ -2081,7 +1802,7 @@ class ReviewRequestRefreshTests(unittest.TestCase):
         window.queue = queue_gui.QTreeWidget()
         window.monitor_activity = ("waiting", "", "", 123)
         window.update_queue_buttons = Mock()
-        item = queue_gui.QTreeWidgetItem(
+        item = QTreeWidgetItem(
             ["#42", "live review", "Checking availability"]
         )
         item.setData(0, Qt.UserRole, "42")
@@ -2105,7 +1826,6 @@ class ReviewRequestRefreshTests(unittest.TestCase):
         window.selected_repo.return_value = ""
         window.update_countdown_display = Mock()
         window.update_queue_buttons = Mock()
-        window.update_delegate_button = Mock()
         window.apply_monitor_activity_to_queue = lambda: (
             queue_gui.QueueWindow.apply_monitor_activity_to_queue(window)
         )
@@ -2132,7 +1852,7 @@ Finished CodeRabbit reviews:
         window.monitor_activity = ("reviewing", "42", "live review", 0)
         window.finished_review_numbers = {"42"}
         window.approved_review_numbers = set()
-        task = queue_gui.QTreeWidgetItem(["#42", "live review"])
+        task = QTreeWidgetItem(["#42", "live review"])
         task.setData(0, Qt.UserRole, "42")
         window.tasks.addTopLevelItem(task)
 

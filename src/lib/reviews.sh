@@ -1,12 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-poll_wait_background_actions() {
-  local attempt=$1
-  (( attempt % 12 == 1 )) || return 0
-  wait_for_github_quota
-  if auto_delegation_enabled || { auto_merge_enabled && merge_after_approval_enabled; }; then
-    process_approval_actions_async
-  fi
+# Checks GitHub's own API quota on every twelfth poll.
+poll_github_quota() {
+  (( $1 % 12 != 1 )) || wait_for_github_quota
 }
 
 wait_until() {
@@ -28,7 +24,6 @@ wait_until() {
       'CodeRabbit queue waiting' \
       "Next review window opens $wake."
   fi
-  local actions_at=$now
   while (( delay > 0 )); do
     interval=$delay
     (( interval <= 5 )) || interval=5
@@ -37,12 +32,6 @@ wait_until() {
     [[ ! -e $check_quota_now_file ]] || return 0
     now=$(date -u +%s)
     delay=$((expiry - now))
-    if (( delay > 0 && now - actions_at >= 60 )) && {
-      auto_delegation_enabled || { auto_merge_enabled && merge_after_approval_enabled; }
-    }; then
-      actions_at=$now
-      process_approval_actions_async
-    fi
   done
   # Ding when a real rate-limit wait ends (slot opens), not when a review finishes.
   if (( announced == 1 )) && notify_sound_enabled; then
@@ -300,7 +289,7 @@ query_quota() {
       printf 'Cancelled the quota check on PR #%s; the next check asks CodeRabbit again.\n' "$pr"
       return 1
     fi
-    poll_wait_background_actions "$attempt"
+    poll_github_quota "$attempt"
     comments=$(issue_comments "$pr")
     row=$(quota_row_from_comments "$command_at" <<<"$comments")
     [[ -z $row ]] || break
@@ -373,7 +362,7 @@ wait_for_acceptance() {
   local attempt comments statuses result
 
   for ((attempt = 1; attempt <= acceptance_response_attempts; attempt++)); do
-    poll_wait_background_actions "$attempt"
+    poll_github_quota "$attempt"
     comments=$(issue_comments "$pr")
     statuses=$(coderabbit_commit_statuses "$head_sha" "$triggered_at")
     result=$(
@@ -508,7 +497,7 @@ wait_for_review_completion() {
   local skipped_polls=0 snapshot_state
 
   for ((attempt = 1; ; attempt++)); do
-    poll_wait_background_actions "$attempt"
+    poll_github_quota "$attempt"
     if (( attempt % 12 == 1 )) && snapshot_state=$(snapshot 60) &&
       ! jq -e --argjson pr "$pr" --arg head "$head_sha" '
         any(.data.repository.pullRequests.nodes[]; .number == $pr and .headRefOid == $head)
@@ -671,7 +660,7 @@ wait_for_review_completion() {
 # Background job for one accepted review. Its exit status is that of
 # wait_for_review_completion; the monitor reaps it in reap_review_watchers.
 watch_review_completion() {
-  local pr=$1 triggered_at=$2 head_sha=$3 title=$4 status=0 state
+  local pr=$1 triggered_at=$2 head_sha=$3 title=$4 status=0
   trap - EXIT
   close_inherited_locks
   # Several reviews may run at once; poll less often to spare GitHub quota.
@@ -697,13 +686,6 @@ watch_review_completion() {
   if (( status >= 3 && status <= 5 && $(shared_expiry) > $(date -u +%s) )); then
     printf 'The review of PR #%s ended early; asking CodeRabbit for its quota again.\n' "$pr"
     : >"$check_quota_now_file"
-  fi
-  if (( status == 0 )); then
-    state=$(monitor_snapshot)
-    process_approval_actions_async "$state"
-    process_thread_archives_async "$state"
-    route_all_unresolved_async "$state"
-    wait
   fi
   exit "$status"
 }
@@ -817,15 +799,4 @@ GRAPHQL
         <<<"$page"
     )
   done
-}
-
-pr_has_unresolved_coderabbit() {
-  local pr=$1
-  local count
-
-  count=$(
-    unresolved_coderabbit_rows "$pr" |
-      awk 'NF { count++ } END { print count + 0 }'
-  )
-  (( count > 0 ))
 }

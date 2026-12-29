@@ -178,11 +178,8 @@ class StatusMixin:
                 [f"#{number}", title, "Review completed; syncing details", "—", "—", "—", "—"]
             )
             item.setData(0, Qt.UserRole, number)
-            item.setData(0, Qt.UserRole + 1, False)
-            item.setData(0, Qt.UserRole + 2, False)
             self.tasks.addTopLevelItem(item)
         self.update_queue_buttons()
-        self.update_delegate_button()
 
     def read_monitor_activity(self, repo: str) -> None:
         if self.monitor_pid(repo) is None:
@@ -743,7 +740,6 @@ class StatusMixin:
             for index in range(self.tasks.topLevelItemCount() - 1, -1, -1):
                 if self.tasks.topLevelItem(index).data(0, Qt.UserRole) == number:
                     self.tasks.takeTopLevelItem(index)
-                    self.update_delegate_button()
         selected = self.queue.currentItem()
         selected_numbers = {item.data(0, Qt.UserRole) for item in self.queue.selectedItems()}
         selected_number = selected.data(0, Qt.UserRole) if selected else None
@@ -821,7 +817,6 @@ class StatusMixin:
     @preserve_viewport("tasks")
     def populate_tasks(self, status: str) -> None:
         current_item = self.tasks.currentItem()
-        selected_numbers = {item.data(0, Qt.UserRole) for item in self.tasks.selectedItems()}
         selected_number = (
             current_item.data(0, Qt.UserRole) if current_item is not None else None
         )
@@ -871,7 +866,6 @@ class StatusMixin:
                 state, separator, detail = progress.partition(" — ")
                 state = re.sub(r" \([0-9a-f]{8}\)$", "", state)
                 task_name = "—"
-            actionable = result.endswith(" unresolved")
             checks_match = re.match(r"(\d+/\d+) passed", checks)
             item = QTreeWidgetItem(
                 [
@@ -893,17 +887,10 @@ class StatusMixin:
                 item.setIcon(3, check_icon(outcome))
                 item.setToolTip(3, checks)
             item.setData(0, Qt.UserRole, number)
-            item.setData(0, Qt.UserRole + 1, "Running" in state.split())
-            item.setData(0, Qt.UserRole + 2, actionable)
-            item.setData(0, Qt.UserRole + 3, state.endswith("(steerable)"))
             item.setToolTip(6, detail)
             self.tasks.addTopLevelItem(item)
             if number == selected_number:
-                self.tasks.setCurrentItem(item, 0, QItemSelectionModel.NoUpdate)
-            item.setSelected(number in selected_numbers)
-        if self.tasks.currentItem() is None and self.tasks.selectedItems():
-            self.tasks.setCurrentItem(self.tasks.selectedItems()[0], 0, QItemSelectionModel.NoUpdate)
-        self.update_delegate_button()
+                self.tasks.setCurrentItem(item)
 
     def move_selected(self, offset: int, *, to_edge: bool = False) -> None:
         rows = self.queue_move_rows(offset)

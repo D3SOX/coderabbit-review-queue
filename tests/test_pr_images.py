@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from PySide6.QtCore import QEvent, QEventLoop, QPoint, QSize, QTimer, Qt
 from PySide6.QtGui import QColor, QHelpEvent, QImage
-from PySide6.QtWidgets import QApplication, QToolTip
+from PySide6.QtWidgets import QApplication, QToolTip, QTreeWidgetItem
 
 import queue_gui_pr_images
 from queue_gui_pr_images import PrImages, grid_html, image_sources
@@ -106,7 +106,7 @@ class PrImagesTests(unittest.TestCase):
             window.repo_combo.addItem("owner/repo")
             window.repo_combo.blockSignals(False)
             window.show()
-            item = module.QTreeWidgetItem(["#7", "Title", "Queued"])
+            item = QTreeWidgetItem(["#7", "Title", "Queued"])
             item.setData(0, Qt.UserRole, "7")
             item.setToolTip(2, "Not asking CodeRabbit yet: reason")
             window.queue.addTopLevelItem(item)

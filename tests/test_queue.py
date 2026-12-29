@@ -16,7 +16,7 @@ SCRIPT = Path(__file__).resolve().parents[1] / 'src/coderabbit-review-queue'
 class QueueTests(unittest.TestCase):
     def test_completed_coderabbit_check_run_releases_review_wait(self):
         result = self.run_shell(r'''
-poll_wait_background_actions() { :; }
+poll_github_quota() { :; }
 desktop_notify() { :; }
 gh() {
   case "$*" in
@@ -118,7 +118,7 @@ coderabbit_commit_statuses head 2026-10-27T11:04:04Z
                 }
                 result = self.run_shell(r'''
 fixture=$(cat)
-poll_wait_background_actions() { :; }
+poll_github_quota() { :; }
 desktop_notify() { :; }
 gh() {
   case "$*" in
@@ -163,7 +163,7 @@ wait_for_review_completion 2434 2026-10-27T11:04:04Z head Title
             with self.subTest(status=status, conclusion=conclusion):
                 result = self.run_shell(r'''
 fixture=$(cat)
-poll_wait_background_actions() { :; }
+poll_github_quota() { :; }
 desktop_notify() { :; }
 gh() {
   case "$*" in
@@ -317,7 +317,6 @@ wait_for_review_completion 2134 2026-10-16T12:48:29Z head Title
 
     def test_auto_status_uses_the_current_t3_claude_owner(self):
         result = self.run_shell(r'''
-agent_mode_override=auto
 python3() { [[ $2 == --owner ]] && echo claudeAgent; }
 codex_task_progress() { echo 'unexpected Codex lookup' >&2; return 99; }
 claude_task_progress() { printf 'Idle\tClaude thread\tDone\n'; }
@@ -325,24 +324,6 @@ local_agent_task_progress branch head
 ''')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, 'Claude Idle\tClaude thread\tDone\n')
-
-    def test_auto_routing_steers_the_current_t3_claude_owner(self):
-        result = self.run_shell(r'''
-agent_mode_override=auto
-agent_host() { :; }
-python3() { [[ $2 == --owner ]] && echo claudeAgent; }
-unresolved_coderabbit_rows() { printf 'thread-1\tfile\t1\tfalse\n'; }
-matching_codex_session() { echo 'unexpected Codex lookup' >&2; return 99; }
-matching_claude_session() { printf 'session\t/worktree\n'; }
-claude_session_state() { echo running; }
-claude_can_steer() { return 0; }
-render_delegation_prompt() { echo 'Resolve review'; }
-auto_merge_instruction() { :; }
-resume_claude_session() { echo 'CLAUDE ROUTED'; }
-route_unresolved_review 42 branch head Title
-''')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('CLAUDE ROUTED', result.stdout)
 
     def test_native_claude_status_uses_busy_or_idle_instead_of_process_existence(self):
         for status, expected in [('idle', 'idle'), ('busy', 'running')]:
@@ -353,62 +334,6 @@ python3() { return 1; }
 claude_session_state session
 ''')
                 self.assertEqual(result.stdout.strip(), expected)
-
-    def test_claude_only_status_never_looks_up_codex(self):
-        result = self.run_shell(r'''
-agent_mode_override=claude
-codex_task_progress() { echo 'unexpected Codex lookup' >&2; return 99; }
-claude_task_progress() { printf 'Idle\tClaude thread\tDone\n'; }
-local_agent_task_progress branch head
-''')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout, 'Claude Idle\tClaude thread\tDone\n')
-
-    def test_claude_routing_steers_t3_and_resumes_standalone_without_duplicate_turns(self):
-        for t3, state, steering, expected in [(True, 'running', True, 'T3'),
-                (True, 'idle', True, 'T3'), (False, 'idle', True, 'CLI'),
-                (False, 'running', True, None), (True, 'running', False, None),
-                (True, 'idle', False, 'T3'), ('native', 'running', True, 'NATIVE')]:
-            with self.subTest(t3=t3, state=state, steering=steering):
-                result = self.run_shell(r'''
-session_cwd="$state_root/worktree"
-mkdir -p "$session_cwd"
-git -C "$session_cwd" init -q
-sleep() { :; }
-desktop_notify() { :; }
-gh() { echo OPEN; }
-claude_session_file() { echo /nonexistent; }
-''' + f'''
-claude_session_state() {{ echo {state}; }}
-claude_can_steer() {{ return {0 if t3 else 1}; }}
-is_t3={1 if t3 is True else 0}
-is_native={1 if t3 == 'native' else 0}
-steer_running_agents_override={1 if steering else 0}
-''' + r'''
-python3() {
-  if [[ $2 == --can-steer ]]; then
-    [[ $1 == */t3-delegate.py && $is_t3 == 1 || $1 == */claude-steer.py && $is_native == 1 ]]
-    return
-  fi
-  if [[ $is_native == 1 ]]; then printf 'NATIVE %s\n' "$*"; else printf 'T3 %s\n' "$*"; fi
-  cat
-}
-resume_claude_via_cli() { printf 'CLI %s\n' "$*"; }
-ids=(thread-1)
-resume_claude_session 42 Title session "$session_cwd" 'Resolve review' ids head
-if [[ -f $routed_threads_file ]]; then cat "$routed_threads_file"; fi
-''')
-                self.assertEqual(result.returncode, 0, result.stderr)
-                if expected:
-                    self.assertIn(expected + ' ', result.stdout)
-                    self.assertIn('Delegation confirmed for PR #42.', result.stdout)
-                    self.assertIn('thread-1', result.stdout)
-                else:
-                    self.assertNotIn('Delegation confirmed', result.stdout)
-                    self.assertNotIn('thread-1', result.stdout)
-                if t3 is True and expected:
-                    self.assertIn('--provider claudeAgent', result.stdout)
-                    self.assertEqual('--wait-idle' in result.stdout, not steering)
 
     def test_claude_task_matching_finds_t3_worktree_sessions(self):
         result = self.run_shell(r'''
@@ -467,32 +392,7 @@ fi
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertIn('12345678-1234-1234-1234-123456789abc', result.stdout)
 
-    def test_approved_outside_diff_feedback_is_delegated(self):
-        data = {'data': {'repository': {'pullRequest': {
-            'headRefOid': 'head', 'reviews': {'nodes': [{
-                'id': 'outside-review', 'state': 'COMMENTED',
-                'body': '> **⚠️ Outside diff range comments (1)**\n> Catch teardown failures.',
-                'author': {'login': 'coderabbitai'}, 'commit': {'oid': 'head'},
-            }, {'id': 'approval', 'state': 'APPROVED', 'body': '',
-                'author': {'login': 'coderabbitai'}, 'commit': {'oid': 'head'}}]},
-            'reviewThreads': {'nodes': [], 'pageInfo': {'hasNextPage': False}},
-        }}}}
-        result = self.run_shell(r'''
-fixture_page=$(cat)
-gh() { printf '%s\n' "$fixture_page"; }
-printf 'codex\n' >"$auto_delegate_file"
-agent_host() { :; }
-matching_codex_session() { printf 'session\t/worktree\n'; }
-codex_session_state() { echo idle; }
-resume_codex_session() { printf 'DELEGATED: %s\n%s\n' "$1" "$6"; }
-route_unresolved_review 1913 branch head Title
-''', data)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('DELEGATED: 1913', result.stdout)
-        self.assertIn('outside-diff:outside-review', result.stdout)
-        self.assertIn('outside-diff', result.stdout.lower())
-
-    def test_merge_guard_requires_an_answer_to_review_body_feedback(self):
+    def test_review_body_feedback_counts_until_someone_answers(self):
         review = {'id': 'review-1', 'state': 'COMMENTED', 'submittedAt': '2026-11-01T10:32:14Z',
                   'body': '> **⚠️ Outside diff range comments (1)**',
                   'author': {'login': 'coderabbitai'}, 'commit': {'oid': 'head'}}
@@ -509,7 +409,7 @@ route_unresolved_review 1913 branch head Title
             ('answered', [('2026-11-01T10:33:52Z', user, 'Declining the outside-diff finding.')], True),
             ('answered to CodeRabbit', [('2026-11-01T10:33:52Z', user, '@coderabbitai this cannot happen because the tab bar mounts later.')], True),
         ]
-        for name, comments, merges in cases:
+        for name, comments, answered in cases:
             with self.subTest(name):
                 page = {'data': {'repository': {'pullRequest': {
                     'headRefOid': 'head',
@@ -517,34 +417,13 @@ route_unresolved_review 1913 branch head Title
                     'comments': {'nodes': [{'createdAt': t, 'author': a, 'body': body} for t, a, body in comments]},
                     'reviewThreads': {'nodes': [], 'pageInfo': {'hasNextPage': False, 'endCursor': None}},
                 }}}}
-                result = self.run_shell(r'''
-fixture_page=$(cat)
-gh() {
-  if [[ $* == *actions/runs* ]]; then echo '[{"workflow_runs":[]}]'; return; fi
-  if [[ $1 == pr && $2 == view ]]; then
-    printf '%s\n' '{"state":"OPEN","headRefOid":"head","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","statusCheckRollup":[],"reviews":[]}'
-  elif [[ $1 == api && $2 == graphql ]]; then
-    printf '%s\n' "$fixture_page"
-  else
-    printf 'MERGED: %s\n' "$*"
-  fi
-}
-merge_pr_now 1913 head squash 1 1
-''', page)
-                if merges:
-                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                    self.assertIn('MERGED: pr merge 1913', result.stdout)
-                else:
-                    self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-                    self.assertNotIn('MERGED', result.stdout)
-                    self.assertIn('unanswered CodeRabbit review-body feedback', result.stderr)
                 rows = self.run_shell(r'''
 fixture_page=$(cat)
 gh() { printf '%s\n' "$fixture_page"; }
 unresolved_coderabbit_rows 1913
 ''', page)
                 self.assertEqual(rows.returncode, 0, rows.stderr)
-                self.assertEqual('outside-diff:review-1' in rows.stdout, not merges)
+                self.assertEqual('outside-diff:review-1' in rows.stdout, not answered)
 
     def test_outside_diff_feedback_ignores_zero_old_dismissed_and_other_authors(self):
         for count, head, state, author in [
@@ -568,87 +447,6 @@ unresolved_coderabbit_rows 1913
 ''', data)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stdout, '')
-
-    def test_repeated_routing_failures_notify_once_across_poll_workers(self):
-        result = self.run_shell(r'''
-reviewed_rows() { printf '42\tbranch\thead\tTitle\n'; }
-route_unresolved_review() { return 1; }
-desktop_notify() { echo notification; }
-( route_all_unresolved '{}' )
-( route_all_unresolved '{}' )
-''')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.splitlines(), ['notification'])
-
-    def test_routing_failure_alert_rearms_after_success_or_changed_head(self):
-        result = self.run_shell(r'''
-desktop_notify() { echo notification; }
-notify_routing_failure_once 42 head Title
-notify_routing_failure_once 42 head Title
-clear_routing_failure 42
-notify_routing_failure_once 42 head Title
-notify_routing_failure_once 42 next-head Title
-notify_routing_failure_once 43 head Title
-force_delegation=1
-notify_routing_failure_once 44 head Title
-''')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.splitlines(), ['notification'] * 4)
-
-    def test_remote_routing_attempt_without_success_does_not_consume_feedback(self):
-        result = self.run_shell(r'''
-printf 'codex\n' >"$auto_delegate_file"
-agent_host() { echo desktop; }
-unresolved_coderabbit_rows() { printf 'thread-42\tfile\t1\tfalse\n'; }
-remote_agent_command() { echo 'Routing unresolved CodeRabbit review on PR #42 to Codex task session.'; }
-route_unresolved_review 42 branch head Title
-[[ ! -s $routed_threads_file && ! -s $delegated_prs_file ]]
-''')
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-
-    def test_delegate_cli_preserves_dispatch_failure(self):
-        result = self.run_shell(r'''
-snapshot() { echo '{}'; }
-reviewed_rows() { printf '42\tbranch\thead\tTitle\n'; }
-route_unresolved_review() { return 1; }
-if delegate_pr_now 42; then exit 0; else exit 1; fi
-''')
-        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-
-    def test_repeated_delegate_arguments_route_only_selected_prs_from_one_snapshot(self):
-        result = self.run_shell(r'''
-snapshot() { echo snapshot >&2; echo '{}'; }
-reviewed_rows() { printf '41\tfirst\thead\tFirst\n42\tsecond\thead\tSecond\n43\tthird\thead\tThird\n'; }
-route_unresolved_review() { printf 'routed %s\n' "$1"; }
-main --repo example/repo --delegate 43 --delegate 41
-''')
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(result.stdout.splitlines(), ['routed 43', 'routed 41'])
-        self.assertEqual(result.stderr.splitlines(), ['snapshot'])
-
-    def test_batch_delegation_continues_after_missing_pr_or_dispatch_failure(self):
-        result = self.run_shell(r'''
-snapshot() { echo '{}'; }
-reviewed_rows() { printf '41\tfirst\thead\tFirst\n42\tsecond\thead\tSecond\n'; }
-route_unresolved_review() { printf 'routed %s\n' "$1"; [[ $1 != 41 ]]; }
-main --repo example/repo --delegate 99 --delegate 41 --delegate 42
-''')
-        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertEqual(result.stdout.splitlines(), ['routed 41', 'routed 42'])
-        self.assertIn('PR #99 is not an eligible open pull request.', result.stderr)
-
-    def test_remote_confirmed_dispatch_marks_feedback_routed(self):
-        result = self.run_shell(r'''
-printf 'codex\n' >"$auto_delegate_file"
-agent_host() { echo desktop; }
-archive_after_merge_enabled() { return 1; }
-unresolved_coderabbit_rows() { printf 'thread-42\tfile\t1\tfalse\n'; }
-remote_agent_command() { echo 'Delegation confirmed for PR #42.'; }
-route_unresolved_review 42 branch head Title
-[[ $(<"$routed_threads_file") == thread-42 ]]
-[[ $(<"$delegated_prs_file") == 42 ]]
-''')
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_actual_requeue_uses_its_own_preference_and_preserves_later_manual_moves(self):
         for new_top, requeue_top, expected in [('0', '1', '2 4 9'), ('1', '0', '4 9 2')]:
@@ -701,18 +499,14 @@ printf '%s\n' "${stale[@]}" | cut -f1 | paste -sd ' '
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertEqual(result.stdout.splitlines(), expected + [expected[2]])
 
-    def test_requeue_waits_for_agent_and_recovers_missing_saved_position(self):
+    def test_requeue_recovers_a_missing_saved_position(self):
         result = self.run_shell(r'''
 printf '0\n' >"$new_items_at_top_file"
 printf '1\n' >"$requeued_items_at_top_file"
 printf '4\n9\n' >"$queue_order_file"
-# PR 2 was reviewed by the queue at reviewed-head; it was never delegated.
+# PR 2 was reviewed by the queue at reviewed-head.
 record_review_request 2 reviewed-head 123
 stale_rows() { printf '4\tnow\tbranch\thead-4\tTitle\t-\n9\tnow\tbranch\thead-9\tTitle\t-\n2\tnow\tbranch\tnew-head\tTitle\t-\n'; }
-agent_review_decision_pending() { [[ $1 == 2 ]]; }
-load_stale_rows '{}' 1
-printf '%s\n' "${stale[@]}" | cut -f1 | paste -sd ' '
-[[ $(<"$requeued_heads_file") == 2$'\t'reviewed-head$'\t'0 ]] || exit 99
 load_stale_rows '{}'
 printf '%s\n' "${stale[@]}" | cut -f1 | paste -sd ' '
 # A GUI save based on the old finished table may drop the newly returned PR.
@@ -731,52 +525,7 @@ load_stale_rows '{}'
 printf '%s\n' "${stale[@]}" | cut -f1 | paste -sd ' '
 ''')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(result.stdout.splitlines(), ['4 9', '2 4 9', '2 9 4', '9 4 2', '2 9 4'])
-
-    def test_review_wait_does_not_block_other_pr_feedback_routing(self):
-        result = self.run_shell(r'''
-printf 'codex\n' >"$auto_delegate_file"
-wait_for_github_quota() { :; }
-gh() { if [[ $* == *'/status'* ]]; then echo '{"statuses":[]}'; else echo '[]'; fi; }
-process_approval_actions_async() { touch "$state_root/routed"; }
-snapshot() { return 1; }
-sleep() { [[ -f $state_root/routed ]] || exit 99; exit 0; }
-wait_for_review_completion 43 now head 'Other PR'
-''')
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-
-    def test_quota_wait_routes_feedback_even_when_auto_merge_is_disabled(self):
-        result = self.run_shell(r'''
-printf 'codex\n' >"$auto_delegate_file"
-printf '0\n' >"$auto_merge_file"
-clock=100
-date() { if [[ $* == '-u +%s' ]]; then echo "$clock"; else command date "$@"; fi; }
-sleep() { clock=$((clock + $1)); }
-desktop_notify() { :; }
-monitor_snapshot() { echo 'new feedback'; }
-route_all_unresolved_async() { printf '%s\n' "$1" >>"$state_root/routed"; }
-queue_approved_thread_archives() { :; }
-merge_approved_reviews() { :; }
-wait_until 180 quiet
-wait
-[[ -f $state_root/routed ]] && cat "$state_root/routed"
-''')
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('new feedback', result.stdout)
-
-    def test_quota_worker_shares_snapshot_with_feedback_routing(self):
-        result = self.run_shell(r'''
-printf 'codex\n' >"$auto_delegate_file"
-monitor_snapshot() { echo called >>"$state_root/snapshots"; echo 'fresh snapshot'; }
-route_all_unresolved_async() { echo "$1" >"$state_root/routed"; }
-queue_approved_thread_archives() { :; }
-merge_approved_reviews() { :; }
-process_approval_actions_async
-wait
-[[ $(<"$state_root/routed") == 'fresh snapshot' ]]
-[[ $(wc -l <"$state_root/snapshots") == 1 ]]
-''')
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(result.stdout.splitlines(), ['2 4 9', '2 9 4', '9 4 2', '2 9 4'])
 
     def test_notifications_identify_each_repository(self):
         result = self.run_shell(r'''
@@ -792,26 +541,14 @@ cat "$state_root/notifications"
             'CodeRabbit queue waiting', 'another/project', 'Next review window opens later.',
         ])
 
-    def test_remote_status_forwards_selected_agent_mode(self):
+    def test_remote_status_asks_the_agent_host(self):
         result = self.run_shell(r'''
-printf 'codex\n' >"$auto_delegate_file"
-agent_host() { echo desktop; }
-remote_agent_command() { printf '%s\n' "$*"; }
+printf 'desktop\n' >"$agent_host_file"
+ssh_queue_command() { printf '%s\n' "$*"; }
 agent_task_progress branch head
 ''')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('--agent-mode codex', result.stdout)
-
-    def test_codex_only_status_never_scans_claude_history(self):
-        result = self.run_shell(r'''
-printf 'codex\n' >"$auto_delegate_file"
-codex_task_progress() { printf 'Idle\tTask\tdone\n'; }
-claude_task_progress() { echo 'unexpected Claude scan' >&2; return 99; }
-local_agent_task_progress branch head
-''')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.strip(), 'Codex Idle\tTask\tdone')
-        self.assertNotIn('unexpected Claude scan', result.stderr)
+        self.assertEqual(result.stdout, 'desktop --task-progress branch head\n')
 
     def test_running_codex_status_does_not_wait_for_claude_scan(self):
         result = self.run_shell(r'''
@@ -822,206 +559,14 @@ local_agent_task_progress branch head
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.strip(), 'Codex Running\tTask\tworking')
 
-    def test_status_timeout_does_not_claim_delegated_agent_completed(self):
-        result = self.run_shell(r'''
-printf '42\n' >"$delegated_prs_file"
-snapshot() { printf '{"data":{"repository":{"pullRequests":{"nodes":[{"number":42,"headRefName":"feature","headRefOid":"head","title":"fix review"}]}}}}'; }
-status_quota_available() { :; }
-load_stale_rows() { stale=(); }
-active_review_rows() { :; }
-approved_review_rows() { :; }
-reviewed_rows() { :; }
-unresolved_coderabbit_rows() { :; }
-agent_task_progress() { echo 'Remote agent status timed out (desktop)'; }
-latest_expiry() { echo 0; }
-shared_expiry() { echo 0; }
-show_status 60
-''')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertNotIn('Agent completed review', result.stdout)
-        self.assertIn('Feedback resolved; agent status unknown', result.stdout)
-
     def test_migrated_t3_task_state_overrides_stale_native_rollout(self):
         result = self.run_shell(r'''
-python3() { [[ $1 == */t3-delegate.py && $2 == --state ]] && echo running; }
+python3() { [[ $1 == */t3-tasks.py && $2 == --state ]] && echo running; }
 codex_session_file() { echo 'unexpected stale native lookup'; return 1; }
 codex_session_state old-session
 ''')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.strip(), 'running')
-
-    def test_native_codex_running_task_is_steerable(self):
-        result = self.run_shell(r'''
-python3() { [[ $1 == */codex-steer.py ]]; }
-codex_can_receive_review session running
-''')
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-
-    def test_native_codex_steering_does_not_resume_or_override_permissions(self):
-        result = self.run_shell(r'''
-worktree="$state_root/worktree"
-mkdir -p "$worktree"
-git -C "$worktree" init -q
-codex_session_state() { echo running; }
-codex_session_originator() { echo codex-tui; }
-python3() {
-  [[ $2 != --is-top-level ]] || return 0
-  [[ $1 == */codex-steer.py ]] || return 1
-  [[ $2 == --can-steer ]] || echo 'native steer delivered'
-}
-codex_thread_metadata() { echo 'unexpected permissions'; return 1; }
-resume_codex_via_exec() { echo 'unexpected second agent'; return 1; }
-desktop_notify() { :; }
-threads=(finding)
-resume_codex_session 42 title head session "$worktree" prompt threads
-grep -qx finding "$routed_threads_file"
-''')
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('native steer delivered', result.stdout)
-        self.assertNotIn('unexpected', result.stdout)
-
-    def test_disabled_steering_defers_running_task(self):
-        result = self.run_shell(r'''
-steer_running_agents_file="$state_root/steer-running-agents"
-printf '0\n' >"$steer_running_agents_file"
-python3() { return 0; }
-if codex_can_receive_review session running; then echo 'unexpected steering'; fi
-codex_can_receive_review session idle
-''')
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertNotIn('unexpected steering', result.stdout)
-
-    def test_idle_only_delegation_skips_a_pr_that_closed_while_agent_worked(self):
-        result = self.run_shell(r'''
-printf '0\n' >"$steer_running_agents_file"
-worktree="$state_root/worktree"
-mkdir -p "$worktree"
-git -C "$worktree" init -q
-codex_session_state() { echo idle; }
-gh() { echo MERGED; }
-resume_codex_via_t3() { echo 'unexpected send'; }
-codex_thread_metadata() { echo 'unexpected resume'; }
-threads=(finding)
-resume_codex_session 42 title head session "$worktree" prompt threads
-''')
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertNotIn('unexpected', result.stdout)
-        self.assertIn('no longer open', result.stdout)
-
-    def test_conflicting_approved_merge_requests_agent_repair(self):
-        result = self.run_shell(r'''
-gh() { printf '%s\n' '{"state":"OPEN","headRefOid":"head","mergeable":"CONFLICTING","mergeStateStatus":"DIRTY","statusCheckRollup":[],"reviews":[]}'; }
-agent_host() { :; }
-resolve_merge_conflicts() { echo "repair $*"; }
-route_merge_pr 42 head
-''')
-        self.assertEqual(result.returncode, 42, result.stdout + result.stderr)
-        self.assertIn('repair 42 head squash 1 0', result.stdout)
-
-    def test_remote_conflict_repair_cli_dispatches_selected_merge_options(self):
-        result = self.run_shell(r'''
-resolve_merge_conflicts() { echo "repair $*"; }
-main --repo example/repo --resolve-merge-conflicts 42 head rebase 0 1 --local-agents
-''')
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('repair 42 head rebase 0 1', result.stdout)
-
-    def test_conflict_repair_respects_disabled_setting_and_remote_host(self):
-        for enabled in (False, True):
-            with self.subTest(enabled=enabled):
-                result = self.run_shell(r'''
-agent_host() { echo desktop; }
-remote_agent_command() {
-  if [[ $1 == --merge-now ]]; then return 42; fi
-  echo "remote repair $*"
-}
-''' + ('' if enabled else 'printf "0\\n" >"$resolve_merge_conflicts_file"\n') + r'''
-route_merge_pr 42 head
-''')
-                self.assertEqual(result.returncode, 42, result.stderr)
-                self.assertEqual('remote repair' in result.stdout, enabled)
-                if enabled:
-                    self.assertIn('--resolve-merge-conflicts 42 head squash 1 0 --local-agents', result.stdout)
-
-    def test_conflict_repair_only_routes_idle_matching_task_once_per_head_and_base(self):
-        result = self.run_shell(r'''
-gh() { printf '%s\n' '{"state":"OPEN","headRefOid":"head","baseRefOid":"base","headRefName":"branch","title":"Title","mergeable":"CONFLICTING"}'; }
-matching_codex_session() { printf 'session\t/worktree\n'; }
-codex_session_state() { echo idle; }
-resume_codex_session() {
-  local -n ids=$7
-  echo "repair prompt: $6"
-  printf '%s\n' "${ids[@]}" >>"$routed_threads_file"
-}
-resolve_merge_conflicts 42 head rebase 0 1
-resolve_merge_conflicts 42 head rebase 0 1
-''')
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(result.stdout.count('repair prompt:'), 1)
-        self.assertIn('--merge-now 42 "$(gh pr view 42', result.stdout)
-        self.assertIn('rebase 0 1 --local-agents', result.stdout)
-
-    def test_conflict_repair_rejects_changed_head_closed_pr_and_running_task(self):
-        for change in ('"headRefOid":"other"', '"state":"MERGED"', '"mergeable":"MERGEABLE"', 'running'):
-            with self.subTest(change=change):
-                data = {'state': 'OPEN', 'headRefOid': 'head', 'baseRefOid': 'base',
-                        'headRefName': 'branch', 'title': 'Title', 'mergeable': 'CONFLICTING'}
-                if change != 'running':
-                    key, value = change.replace('"', '').split(':')
-                    data[key] = value
-                result = self.run_shell(f'''
-gh() {{ printf '%s\\n' '{json.dumps(data)}'; }}
-matching_codex_session() {{ printf 'session\\t/worktree\\n'; }}
-codex_session_state() {{ echo {'running' if change == 'running' else 'idle'}; }}
-resume_codex_session() {{ echo 'unexpected resume'; }}
-resolve_merge_conflicts 42 head squash 1 1
-''')
-                self.assertNotEqual(result.returncode, 0)
-                self.assertNotIn('unexpected resume', result.stdout)
-
-    def test_conflict_handoff_does_not_report_pr_merged(self):
-        result = self.run_shell(r'''
-auto_merge_enabled() { return 0; }
-merge_after_approval_enabled() { return 0; }
-approved_merge_rows() { printf '42\thead\tbranch\tTitle\n'; }
-agent_task_progress() { echo 'Claude Idle'; }
-route_merge_pr() { return 42; }
-desktop_notify() { echo 'unexpected merged notification'; }
-merge_approved_reviews '{}'
-''')
-        self.assertNotIn('unexpected merged notification', result.stdout)
-
-    def test_auto_merge_waits_for_running_agents(self):
-        result = self.run_shell(r'''
-auto_merge_enabled() { return 0; }
-merge_after_approval_enabled() { return 0; }
-approved_merge_rows() { printf '1\thead1\tbusy\tBusy\n2\thead2\tsteer\tSteer\n3\thead3\tidle\tIdle\n4\thead4\tnone\tNone\n'; }
-agent_task_progress() {
-  case $1 in
-    busy) printf 'Codex Running\tTask\tWorking\n' ;;
-    steer) printf 'Claude Running (steerable)\tTask\tWorking\n' ;;
-    idle) printf 'Claude Idle\tTask\tDone\n' ;;
-    *) echo 'No matching task' ;;
-  esac
-}
-route_merge_pr() { echo "merged $1 $2"; }
-desktop_notify() { :; }
-merge_approved_reviews '{}'
-''')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertNotIn('merged 1', result.stdout)
-        self.assertNotIn('merged 2', result.stdout)
-        self.assertIn('merged 3 head3', result.stdout)
-        self.assertIn('merged 4 head4', result.stdout)
-        self.assertIn('PR #1 is approved, but its agent task is still running', result.stdout)
-
-    def test_agent_merge_prompt_respects_conflict_repair_setting(self):
-        for enabled in (False, True):
-            result = self.run_shell(r'''
-auto_merge_enabled() { return 0; }
-''' + ('' if enabled else 'printf "0\\n" >"$resolve_merge_conflicts_file"\n') + '\nauto_merge_instruction 42')
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual('resolve the conflicts' in result.stdout, enabled)
 
     def run_shell(self, body, data=None):
         with tempfile.TemporaryDirectory() as state:
@@ -1094,7 +639,7 @@ exit "$status"
         for remembered, expected in [(3600, True), (-60, False)]:
             with self.subTest(remembered=remembered):
                 result = self.run_shell(rf'''
-poll_wait_background_actions() {{ :; }}
+poll_github_quota() {{ :; }}
 desktop_notify() {{ :; }}
 snapshot() {{ return 1; }}
 gh() {{
@@ -1121,7 +666,7 @@ status=0
         # CodeRabbit cancelled OpenTubeX#3979's review 49 seconds after the
         # push. A recheck before that still reports the slot as taken.
         result = self.run_shell(r'''
-poll_wait_background_actions() { :; }
+poll_github_quota() { :; }
 desktop_notify() { :; }
 snapshot() { jq -n '{data: {repository: {pullRequests: {nodes: [{number: 3979, headRefOid: "new"}]}}}}'; }
 gh() {
@@ -1169,7 +714,7 @@ wait_for_review_completion 1506 2026-09-23T07:43:46Z old-head title
         # OpenTubeX#4186: CodeRabbit ended the review with a successful legacy
         # status "Review failed" and no reason, and the watcher waited two hours.
         result = self.run_shell(r'''
-poll_wait_background_actions() { :; }
+poll_github_quota() { :; }
 desktop_notify() { :; }
 gh() {
   case "$*" in
@@ -1189,7 +734,7 @@ wait_for_review_completion 4186 2026-12-10T17:02:23Z 8c93e7d1 title
         # OpenTubeX#3325: CodeRabbit refused the file limit only in a reply, so
         # the head was requested again every ten minutes and counted as a review.
         result = self.run_shell(r'''
-poll_wait_background_actions() { :; }
+poll_github_quota() { :; }
 desktop_notify() { :; }
 snapshot() { return 1; }
 gh() {
@@ -1241,10 +786,7 @@ input=$(cat)
 claim_monitor() { :; }
 cleanup_monitor() { :; }
 monitor_snapshot() { jq -c .state <<<"$input"; }
-route_all_unresolved_async() { :; }
-process_approval_actions_async() { :; }
-process_thread_archives_async() { :; }
-poll_wait_background_actions() { :; }
+poll_github_quota() { :; }
 desktop_notify() { :; }
 wait_until() { :; }
 query_quota() { quota_remaining=1; }
@@ -1288,7 +830,7 @@ main --repo example/repo
             with self.subTest(reason=reason):
                 result = self.run_shell(r"""
 fixture=$(cat)
-poll_wait_background_actions() { :; }
+poll_github_quota() { :; }
 desktop_notify() { :; }
 snapshot() { return 1; }
 gh() {
@@ -1308,7 +850,7 @@ wait_for_review_completion 4831 2026-12-26T16:42:02Z head title
 
     def test_no_files_to_review_reply_completes_review(self):
         result = self.run_shell(r'''
-poll_wait_background_actions() { :; }
+poll_github_quota() { :; }
 desktop_notify() { :; }
 gh() {
   case "$*" in
@@ -1327,13 +869,13 @@ wait_for_review_completion 2524 2026-10-30T13:50:31Z head Title
     def test_prune_removes_only_stale_temp_files(self):
         result = self.run_shell(r'''
 cd "$state_root"
-old=(example__repo-pending-archives.tsv.Ab12Cd example__repo-snapshot.json.xY9zQ1
+old=(example__repo-review-requests.tsv.Ab12Cd example__repo-snapshot.json.xY9zQ1
   example__repo-order.txt.tmp.123 task-progress.Qw3rTy)
-keep=(example__repo-pending-archives.tsv example__repo-order.txt example__repo-monitor.log
-  example__repo-pending-archives.tsv.Fresh1 other__repo-snapshot.json.Zz9Yy8)
+keep=(example__repo-review-requests.tsv example__repo-order.txt example__repo-monitor.log
+  example__repo-review-requests.tsv.Fresh1 other__repo-snapshot.json.Zz9Yy8)
 touch "${old[@]:0:3}" "${keep[@]}"
 mkdir task-progress.Qw3rTy && touch task-progress.Qw3rTy/1
-touch -d '2 days ago' "${old[@]}" example__repo-pending-archives.tsv example__repo-order.txt \
+touch -d '2 days ago' "${old[@]}" example__repo-review-requests.tsv example__repo-order.txt \
   other__repo-snapshot.json.Zz9Yy8
 prune_state_files '{"data":{"repository":{"pullRequests":{"nodes":[]}}}}'
 ls -A | sort
@@ -1341,30 +883,8 @@ ls -A | sort
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.split(), sorted([
             'example__repo-monitor.log', 'example__repo-order.txt',
-            'example__repo-pending-archives.tsv', 'example__repo-pending-archives.tsv.Fresh1',
+            'example__repo-review-requests.tsv', 'example__repo-review-requests.tsv.Fresh1',
             'other__repo-snapshot.json.Zz9Yy8']))
-
-    def test_prune_removes_routing_failures_of_closed_prs(self):
-        result = self.run_shell(r'''
-cd "$state_root"
-touch example__repo-routing-failure-{1,2,3}.lock example__repo-routing-failure-3 \
-  other__repo-routing-failure-3.lock
-printf '3\n12\n1\n' >"$queue_order_file"
-printf '1\n3\n' >"$delegated_prs_file"
-printf '3\ta\t1\n12\tb\t0\n' >"$requeued_heads_file"
-prune_state_files 'not json'
-ls -A | wc -l
-paste -sd ' ' "$queue_order_file" "$delegated_prs_file"
-prune_state_files '{"data":{"repository":{"pullRequests":{"nodes":[{"number":1},{"number":12}]}}}}'
-paste -sd ' ' "$queue_order_file" "$delegated_prs_file"
-cut -f1 "$requeued_heads_file"
-rm -f "$queue_order_file"* "$delegated_prs_file" "$requeued_heads_file"
-ls -A | sort
-''')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.split(), [
-            '8', '3', '12', '1', '1', '3', '12', '1', '1', '12',
-            'example__repo-routing-failure-1.lock', 'other__repo-routing-failure-3.lock'])
 
     def test_no_actionable_summary_counts_only_for_the_reviewed_head(self):
         # CodeRabbit keeps the last review's result in the summary and links the
@@ -1384,7 +904,7 @@ ls -A | sort
                                          'created_at': '2026-11-01T09:12:35Z',
                                          'updated_at': '2026-11-01T09:34:19Z', 'body': body}]])
                 result = self.run_shell(f'COMMENTS={shlex.quote(comments)}' + '''
-poll_wait_background_actions() { :; }
+poll_github_quota() { :; }
 desktop_notify() { :; }
 gh() {
   case "$*" in
@@ -1402,7 +922,7 @@ wait_for_acceptance 2573 2026-11-01T09:30:00Z ''' + new + ' Title\n')
 
     def test_failed_review_action_reason_skips_html_markup(self):
         result = self.run_shell(r'''
-poll_wait_background_actions() { :; }
+poll_github_quota() { :; }
 desktop_notify() { :; }
 gh() {
   case "$*" in
@@ -1463,7 +983,7 @@ defer_recent_review_request 2524 head Title || echo 'not deferred'
         self.assertEqual(result.returncode, 0, result.stderr)
         return [int(line.split('\t')[0]) for line in result.stdout.splitlines()]
 
-    def test_default_authors_excluded_from_queue_and_delegation(self):
+    def test_default_authors_are_excluded(self):
         prs = [self.pr(1, 'pull'), self.pr(2, 'dependabot'), self.pr(3)]
         for function in ('stale_rows', 'eligible_rows'):
             with self.subTest(function=function):
@@ -1494,8 +1014,8 @@ defer_recent_review_request 2524 head Title || echo 'not deferred'
                                             'updatedAt': '2026-11-13T16:00:00Z'} for body in comments]
                 self.assertEqual(self.rows('stale_rows', [pr]), expected)
                 # A head that leaves the queue is finished, so its unresolved
-                # feedback is listed and delegated (OpenTubeX#3799: a review
-                # without new findings left only the summary on the head).
+                # feedback is listed (OpenTubeX#3799: a review without new
+                # findings left only the summary on the head).
                 self.assertEqual(self.rows('reviewed_rows', [pr]), [] if expected else [1])
                 # A recent request shows a head as in review only until it is reviewed.
                 request = 'printf "1\\thead\\t%s\\n" "$(date +%s)" >"$review_requests_file"'
@@ -1758,9 +1278,6 @@ show_status 60 | grep -E '^  #|Estimated'
 claim_monitor() { :; }
 cleanup_monitor() { :; }
 monitor_snapshot() { [[ -e $state_root/approved ]] && echo approved || echo open; }
-route_all_unresolved_async() { :; }
-process_approval_actions_async() { :; }
-process_thread_archives_async() { :; }
 prune_state_files() { :; }
 load_stale_rows() {
   stale=()
@@ -1985,8 +1502,6 @@ sort "$requeued_heads_file"
 claim_monitor() { :; }
 cleanup_monitor() { :; }
 monitor_snapshot() { printf 'snapshot\n'; }
-route_all_unresolved() { :; }
-merge_approved_reviews() { :; }
 load_stale_rows() {
   stale=()
   while IFS= read -r pr; do
@@ -2022,9 +1537,6 @@ main --repo example/repo
 claim_monitor() { :; }
 cleanup_monitor() { :; }
 monitor_snapshot() { printf 'snapshot\n'; }
-route_all_unresolved_async() { :; }
-process_approval_actions_async() { :; }
-process_thread_archives_async() { :; }
 prune_state_files() { :; }
 load_stale_rows() { stale=($'1\tnow\tbranch-1\thead-1\tfirst\t-'); }
 latest_expiry() { echo 9999999999; }
@@ -2125,25 +1637,11 @@ echo "woke at $clock"
         second['comments']['nodes'] = [available]
         self.assertEqual(self.rows('timer_rows', [first, second]), [])
 
-    def test_agent_routing_does_not_block_monitor(self):
-        result = self.run_shell(r'''
-route_all_unresolved() { while true; do :; done; }
-route_all_unresolved_async snapshot
-echo 'Monitor continued'
-jobs -p | xargs -r kill
-wait 2>/dev/null || true
-''')
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('Monitor continued', result.stdout)
-
     def test_monitor_triggers_next_review_while_previous_is_in_progress(self):
         result = self.run_shell(r'''
 claim_monitor() { :; }
 cleanup_monitor() { :; }
 monitor_snapshot() { printf '{}'; }
-route_all_unresolved_async() { :; }
-process_approval_actions_async() { :; }
-process_thread_archives_async() { :; }
 # GitHub's snapshot can lag, so the first PR still looks unreviewed.
 stale_rows() { printf '1\tnow\tbranch-1\thead-1\tfirst\t-\n2\tnow\tbranch-2\thead-2\tsecond\t-\n'; }
 latest_expiry() { echo 0; }
@@ -2184,9 +1682,6 @@ wait_for_review_completion() {{
   return {status}
 }}
 monitor_snapshot() {{ printf '{{}}'; }}
-route_all_unresolved_async() {{ :; }}
-process_approval_actions_async() {{ :; }}
-process_thread_archives_async() {{ :; }}
 stale_rows() {{ printf '42\tnow\tbranch\thead\ttitle\t-\n'; }}
 record_review_request 42 head 123
 watch_review_completion 42 now head title &
@@ -2209,52 +1704,6 @@ tail -n 1 "$review_requests_file"
                     self.assertIn('42\thead\t0', result.stdout)
                 else:
                     self.assertIn('42\thead\t123', result.stdout)
-
-    def test_approved_review_is_merged_immediately_after_completion(self):
-        result = self.run_shell(r'''
-wait_for_review_completion() { :; }
-monitor_snapshot() { printf 'approved snapshot\n'; }
-route_all_unresolved() { :; }
-queue_approved_thread_archives() { :; }
-merge_approved_reviews() {
-  [[ $1 == 'approved snapshot' ]] && echo 'Merged approved review immediately'
-}
-watch_review_completion 42 now head-42 'approved change' &
-wait $!
-''')
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('Merged approved review immediately', result.stdout)
-
-    def test_approved_review_is_merged_before_initial_quota_wait(self):
-        result = self.run_shell(r'''
-claim_monitor() { :; }
-cleanup_monitor() { :; }
-write_monitor_state() { :; }
-shared_expiry() { echo 9999999999; }
-monitor_snapshot() { printf 'approved snapshot\n'; }
-route_all_unresolved_async() { :; }
-wait_until() {
-  timeout 1 bash -c 'until [[ -f $1 ]]; do sleep 0.01; done' test "$state_root/merged"
-  exit 0
-}
-merge_approved_reviews() {
-  [[ $1 == 'approved snapshot' ]] || exit 98
-  touch "$state_root/merged"
-  echo 'Merged before quota wait'
-}
-main --repo example/repo
-''')
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('Merged before quota wait', result.stdout)
-
-    def test_approval_actions_record_archive_target_before_merging(self):
-        result = self.run_shell(r'''
-queue_approved_thread_archives() { touch "$state_root/archive-target-recorded"; }
-merge_approved_reviews() { [[ -f $state_root/archive-target-recorded ]] || exit 99; }
-process_approval_actions_async '{}'
-wait $!
-''')
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_snapshot_cache_is_shared(self):
         result = self.run_shell(r'''
@@ -2318,7 +1767,7 @@ codex_session_state "$session"
     def test_remote_progress_distinguishes_timeout_from_connection_failure(self):
         result = self.run_shell(r'''
 printf 'desktop\n' >"$agent_host_file"
-remote_agent_command() { return "$remote_status"; }
+ssh_queue_command() { return "$remote_status"; }
 for remote_status in 124 255 1; do
   agent_task_progress feature head
 done
@@ -2500,22 +1949,6 @@ matching_codex_session target-branch "$head"
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertIn('12345678-1234-1234-1234-123456789abc', result.stdout)
 
-    def test_codex_exec_metadata_reads_rollout_without_state_database(self):
-        result = self.run_shell(r'''
-codex_sessions_root="$state_root/sessions"
-codex_state_db="$state_root/missing.sqlite"
-mkdir -p "$codex_sessions_root"
-session=12345678-1234-1234-1234-123456789abc
-printf '%s\n' \
-  '{"type":"session_meta","payload":{"originator":"codex_exec","id":"12345678-1234-1234-1234-123456789abc"}}' \
-  '{"type":"turn_context","payload":{"model":"gpt-5.6-terra","effort":"low","sandbox_policy":{"type":"workspace-write","network_access":false},"approval_policy":"never"}}' \
-  >"$codex_sessions_root/rollout-test-$session.jsonl"
-codex_thread_metadata "$session"
-''')
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('gpt-5.6-terra\tlow\t', result.stdout)
-        self.assertIn('"type":"workspace-write"', result.stdout)
-
     def test_codex_progress_reads_current_agent_message_events(self):
         result = self.run_shell(r'''
 codex_sessions_root="$state_root/sessions"
@@ -2529,7 +1962,7 @@ printf '%s\n' \
   >"$file"
 matching_codex_session() { printf '%s\t%s\n' "$session" "$state_root/worktree"; }
 codex_session_state() { printf 'running\n'; }
-codex_thread_metadata() { printf 'Review task\tgpt-6\thigh\n'; }
+codex_task_title() { echo 'Review task'; }
 jq() { echo 'unexpected full transcript parse' >&2; return 99; }
 codex_task_progress branch head
 ''')
@@ -2558,56 +1991,11 @@ printf '%s\n' '{"type":"event_msg","payload":{"type":"agent_message","message":"
 matching_codex_session() { printf 'session\t/worktree\n'; }
 codex_session_file() { echo "$file"; }
 codex_session_state() { echo running; }
-codex_thread_metadata() { printf '[File: recording.mp4]\tmodel\thigh\n'; }
+codex_task_title() { echo '[File: recording.mp4]'; }
 codex_task_progress branch head
 ''')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(result.stdout, 'Running\tSmooth Android PiP Resize and Restore\tworking\n')
-
-    def test_codex_resume_preserves_task_model_and_reasoning(self):
-        result = self.run_shell(r'''
-worktree="$state_root/worktree"
-mkdir -p "$worktree"
-git -C "$worktree" init -q
-session=12345678-1234-1234-1234-123456789abc
-codex_session_state() { printf 'idle\n'; }
-codex_thread_metadata() { printf 'Review task\tgpt-6-astra\tmedium\t{"type":"disabled"}\tnever\n'; }
-resume_codex_via_daemon() { return 1; }
-resume_codex_via_exec() { printf 'codex args:'; shift; printf ' <%s>' "$@"; printf '\n'; }
-desktop_notify() { :; }
-threads=(thread-1)
-resume_codex_session 42 title head "$session" "$worktree" prompt threads
-''')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('<-m> <gpt-6-astra>', result.stdout)
-        self.assertIn('<-c> <model_reasoning_effort=medium>', result.stdout)
-        self.assertIn('<--dangerously-bypass-approvals-and-sandbox>', result.stdout)
-        self.assertNotIn('<--sandbox> <workspace-write>', result.stdout)
-        self.assertIn('<exec>', result.stdout)
-        self.assertIn('<resume> <--all>', result.stdout)
-
-    def test_codex_resume_returns_once_cli_turn_starts(self):
-        result = self.run_shell(r'''
-worktree="$state_root/worktree"
-mkdir -p "$worktree"
-git -C "$worktree" init -q
-session=12345678-1234-1234-1234-123456789abc
-codex_session_state() {
-  if [[ -f $state_root/started ]]; then printf 'running\n'; else printf 'idle\n'; fi
-}
-codex_thread_metadata() { printf 'Review task\tgpt-6-astra\tmedium\t{"type":"disabled"}\tnever\n'; }
-resume_codex_via_daemon() { return 1; }
-export TEST_STARTED="$state_root/started"
-codex() { touch "$TEST_STARTED"; sleep 2; }
-export -f codex
-desktop_notify() { :; }
-threads=(thread-1)
-started_at=$(date +%s%3N)
-resume_codex_session 42 title head "$session" "$worktree" prompt threads
-elapsed=$(( $(date +%s%3N) - started_at ))
-(( elapsed < 2200 )) || { printf 'Delegation blocked for %s ms\n' "$elapsed" >&2; exit 98; }
-''')
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_quota_check_reply_does_not_hide_a_later_triggered_review(self):
         # OpenTubeX#3164: a Fair Usage reply to an earlier quota check hid the
@@ -2681,171 +2069,6 @@ show_status 0
             self.assertRegex(result.stdout, rf'  #{number} .*\n    Result: Reviewed; no open feedback\n'
                                             r'(    Checks: .*\n)?    Agent task: —')
 
-    def test_manual_delegation_retries_previously_routed_threads(self):
-        result = self.run_shell(r'''
-printf 'thread-1\n' >"$routed_threads_file"
-force_delegation=1
-agent_mode_override=codex
-unresolved_coderabbit_rows() { printf 'thread-1\tsrc/file.js\t12\tfalse\n'; }
-matching_codex_session() { printf 'session-1\t%s\n' "$state_root/worktree"; }
-codex_session_state() { printf 'idle\n'; }
-render_delegation_prompt() { printf 'prompt\n'; }
-resume_codex_session() { printf 'manual delegation resumed %s\n' "$4"; }
-route_unresolved_review 42 branch head title
-''')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('manual delegation resumed session-1', result.stdout)
-
-    def test_delegate_all_routes_each_idle_eligible_review(self):
-        result = self.run_shell(r'''
-snapshot() { printf '{}\n'; }
-reviewed_rows() {
-  printf '41\tbranch-a\thead-a\tfirst\n42\tbranch-b\thead-b\tsecond\n'
-}
-route_unresolved_review() {
-  printf 'routed:%s:force=%s\n' "$1" "$force_delegation"
-}
-delegate_all_now
-''')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('routed:41:force=1', result.stdout)
-        self.assertIn('routed:42:force=1', result.stdout)
-
-    def test_codex_daemon_resume_avoids_cli_fallback(self):
-        result = self.run_shell(r'''
-worktree="$state_root/worktree"
-mkdir -p "$worktree"
-git -C "$worktree" init -q
-session=12345678-1234-1234-1234-123456789abc
-codex_session_state() { printf 'idle\n'; }
-codex_thread_metadata() { printf 'Review task\tgpt-6-astra\tmedium\t{"type":"disabled"}\tnever\n'; }
-codex_session_originator() { printf 'Codex Desktop\n'; }
-resume_codex_via_daemon() { printf 'daemon resume <%s> <%s>\n' "$1" "$2"; }
-codex() { printf 'unexpected codex exec\n'; return 1; }
-desktop_notify() { :; }
-threads=(thread-1)
-resume_codex_session 42 title head "$session" "$worktree" prompt threads
-''')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('daemon resume <12345678-1234-1234-1234-123456789abc> <prompt>', result.stdout)
-        self.assertNotIn('unexpected codex exec', result.stdout)
-
-    def test_t3_resume_dispatches_through_t3_not_detached_codex(self):
-        result = self.run_shell(r'''
-worktree="$state_root/worktree"
-mkdir -p "$worktree"
-git -C "$worktree" init -q
-session=12345678-1234-1234-1234-123456789abc
-codex_session_state() { printf 'idle\n'; }
-codex_thread_metadata() { printf 'Review task\tgpt-6-astra\tmedium\t{"type":"disabled"}\tnever\n'; }
-codex_session_originator() { printf 'T3 Code\n'; }
-resume_codex_via_t3() { printf 't3 resume <%s> <%s>\n' "$1" "$2"; }
-resume_codex_via_exec() { printf 'unexpected detached codex\n'; return 1; }
-desktop_notify() { :; }
-threads=(thread-1)
-resume_codex_session 42 title head "$session" "$worktree" prompt threads
-''')
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('t3 resume <12345678-1234-1234-1234-123456789abc> <prompt>', result.stdout)
-        self.assertNotIn('unexpected detached codex', result.stdout)
-
-    def test_running_t3_v2_task_receives_review_without_detached_resume(self):
-        result = self.run_shell(r'''
-worktree="$state_root/worktree"
-mkdir -p "$worktree"
-git -C "$worktree" init -q
-codex_session_state() { echo running; }
-codex_session_originator() { echo 'T3 Code'; }
-codex_can_receive_review() { return 0; }
-resume_codex_via_t3() { echo "steer $1 $2"; }
-codex_thread_metadata() { echo 'unexpected permission override'; return 1; }
-resume_codex_via_exec() { echo 'unexpected detached resume'; return 1; }
-desktop_notify() { :; }
-threads=(thread-1)
-resume_codex_session 42 title head session "$worktree" prompt threads
-grep -qx thread-1 "$routed_threads_file"
-''')
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('steer session prompt', result.stdout)
-        self.assertNotIn('unexpected', result.stdout)
-
-    def test_auto_routing_steers_supported_running_task_but_defers_others(self):
-        for steerable in (True, False):
-            with self.subTest(steerable=steerable):
-                result = self.run_shell(r'''
-agent_mode_override=codex
-agent_host() { :; }
-unresolved_coderabbit_rows() { printf 'finding\tfile\t1\tfalse\n'; }
-matching_codex_session() { printf 'session\t/worktree\n'; }
-codex_session_state() { echo running; }
-resume_codex_session() { echo 'review delivered'; }
-desktop_notify() { :; }
-''' + f'codex_can_receive_review() {{ return {0 if steerable else 1}; }}\n' + r'''
-route_unresolved_review 42 branch head title
-''')
-                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                self.assertEqual('review delivered' in result.stdout, steerable)
-
-    def test_completed_delegation_leaves_merge_to_agent(self):
-        result = self.run_shell(r'''
-worktree="$state_root/worktree"
-mkdir -p "$worktree"
-git -C "$worktree" init -q
-session=12345678-1234-1234-1234-123456789abc
-printf '1\n' >"$auto_merge_file"
-printf '1\n' >"$merge_after_delegation_file"
-codex_session_state() { printf 'idle\n'; }
-codex_thread_metadata() { printf 'Review task\tgpt-6-astra\tmedium\t{"type":"disabled"}\tnever\n'; }
-codex() { :; }
-resume_codex_via_exec() { return 0; }
-desktop_notify() { :; }
-gh() { printf 'unexpected gh call: %s\n' "$*"; return 1; }
-threads=(thread-1)
-resume_codex_session 42 title head "$session" "$worktree" prompt threads
-''')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertNotIn('unexpected gh call:', result.stdout)
-
-    def test_failed_codex_dispatch_returns_failure_without_confirmation(self):
-        result = self.run_shell(r'''
-worktree="$state_root/worktree"
-mkdir -p "$worktree"
-git -C "$worktree" init -q
-codex_session_state() { echo idle; }
-codex_session_originator() { echo codex-tui; }
-codex_thread_metadata() { printf 'Task\tmodel\tmedium\t{"type":"disabled"}\tnever\n'; }
-resume_codex_via_exec() { return 1; }
-desktop_notify() { :; }
-threads=(thread-1)
-if resume_codex_session 42 Title head session "$worktree" prompt threads; then exit 0; else exit 1; fi
-''')
-        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertNotIn('Delegation confirmed', result.stdout)
-
-    def test_codex_task_turning_busy_never_counts_as_delivered(self):
-        result = self.run_shell(r'''
-worktree="$state_root/worktree"
-mkdir -p "$worktree"
-git -C "$worktree" init -q
-# Idle at both pre-dispatch checks, then busy with someone else's turn.
-codex_session_state() {
-  local calls
-  calls=$(( $(cat "$state_root/calls" 2>/dev/null || echo 0) + 1 ))
-  echo "$calls" >"$state_root/calls"
-  (( calls <= 2 )) && echo idle || echo running
-}
-codex_session_originator() { echo codex-tui; }
-codex_thread_metadata() { printf 'Task\tmodel\tmedium\t{"type":"disabled"}\tnever\n'; }
-resume_codex_via_exec() { echo 'prompt sent'; }
-gh() { echo OPEN; }
-desktop_notify() { :; }
-sleep() { :; }
-threads=(thread-1)
-resume_codex_session 42 Title head session "$worktree" prompt threads
-''')
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('prompt sent', result.stdout)
-
     def test_validate_repo_rejects_missing_repository(self):
         result = self.run_shell(r'''
 gh() { return 1; }
@@ -2866,9 +2089,7 @@ main --repo example/repo --validate-repo
 claim_monitor() { :; }
 cleanup_monitor() { :; }
 monitor_snapshot() { echo 'current snapshot'; }
-route_all_unresolved_async() { :; }
-# Run synchronously: the real worker is a background subshell.
-process_approval_actions_async() {
+prune_state_files() {
   [[ $1 == 'current snapshot' ]] || exit 99
   touch "$state_root/refreshed"
 }
@@ -2888,8 +2109,6 @@ main --repo example/repo
 claim_monitor() { :; }
 cleanup_monitor() { :; }
 monitor_snapshot() { printf '{}\n'; }
-route_all_unresolved_async() { :; }
-merge_approved_reviews() { :; }
 wait_until() { printf 'mode=%s\n' "${2:-notify}"; exit 0; }
 printf '%s\n' "$(( $(date +%s) + 600 ))" >"$quota_expiry_file"
 main --repo example/repo
@@ -2916,22 +2135,6 @@ main --repo example/repo
         }]
         self.assertEqual(self.rows('state=$(cat); approved_review_rows "$state"',
                                    [approved, old_head]), [1])
-
-    def test_approved_archive_rows_include_branch_and_current_head(self):
-        approved = self.pr(1)
-        approved['headRefName'] = 'fix-review'
-        approved['reviews']['nodes'] = [{
-            'author': {'login': 'coderabbitai'},
-            'body': 'No issues found',
-            'state': 'APPROVED',
-            'commit': {'oid': 'head'},
-        }]
-        result = self.run_shell(
-            'state=$(cat); approved_archive_rows "$state"',
-            {'data': {'repository': {'pullRequests': {'nodes': [approved]}}}},
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.strip(), '1\tfix-review\thead\t[pull] example')
 
     def test_reviewed_rows_ignore_empty_nonapproval_and_old_head_reviews(self):
         current = self.pr(1)
@@ -2989,20 +2192,6 @@ unresolved_coderabbit_rows 1527
 ''')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('nitpick:review-1', result.stdout)
-
-    def test_empty_body_approval_is_routed_for_feedback(self):
-        approved = self.pr(4)
-        approved['reviews']['nodes'] = [{
-            'author': {'login': 'coderabbitai'}, 'body': '',
-            'state': 'APPROVED', 'commit': {'oid': 'head'},
-        }]
-        result = self.run_shell(r'''
-route_unresolved_review() { printf 'ROUTED: %s\n' "$1"; }
-state=$(cat)
-route_all_unresolved "$state"
-''', {'data': {'repository': {'pullRequests': {'nodes': [approved]}}}})
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('ROUTED: 4', result.stdout)
 
     def test_approved_review_completion_reports_clean_approval(self):
         result = self.run_shell(r'''
@@ -3167,7 +2356,6 @@ ls "$state_root" | grep -c task-progress || true
     def test_agent_tasks_of_all_finished_reviews_are_looked_up_at_once(self):
         # One lookup can take 45 seconds; in sequence they exceeded the web page's limit.
         result = self.run_shell(r'''
-printf '43\n44\n' >"$delegated_prs_file"
 snapshot() { printf '%s\n' '{"data":{"repository":{"pullRequests":{"nodes":[
   {"number":42,"title":"unresolved","headRefName":"a","headRefOid":"aaa"},
   {"number":43,"title":"running","headRefName":"b","headRefOid":"bbb"},
@@ -3177,8 +2365,8 @@ status_quota_available() { :; }
 load_stale_rows() { stale=(); }
 active_review_rows() { :; }
 approved_review_rows() { printf '45\tapproved\n'; }
-reviewed_rows() { printf '42\ta\taaa\tunresolved\n'; }
-unresolved_coderabbit_rows() { [[ $1 != 42 ]] || printf 'thread-1\tfile\t1\tfalse\n'; }
+reviewed_rows() { printf '42\ta\taaa\tunresolved\n43\tb\tbbb\trunning\n44\tc\tccc\tidle\n'; }
+unresolved_coderabbit_rows() { [[ $1 == 45 ]] || printf 'thread-1\tfile\t1\tfalse\n'; }
 agent_task_progress() {
   local attempt
   : >"$state_root/started-$1"
@@ -3195,8 +2383,8 @@ show_status 60
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(
             '  #42 unresolved\n    Result: 1 unresolved\n    Agent task: Codex Idle\n'
-            '  #43 running\n    Result: Feedback resolved; agent running\n    Agent task: Codex Running\n'
-            '  #44 idle\n    Result: Agent completed review\n    Agent task: Codex Idle\n'
+            '  #43 running\n    Result: 1 unresolved\n    Agent task: Codex Running\n'
+            '  #44 idle\n    Result: 1 unresolved\n    Agent task: Codex Idle\n'
             '  #45 approved\n    Result: Approved\n    Agent task: Codex Idle',
             result.stdout,
         )
@@ -3220,114 +2408,12 @@ show_status 60
         for pr in ('2573 queued', '2574 active'):
             self.assertNotIn(f'#{pr}\n    Result:', result.stdout)
 
-    def test_running_delegation_stays_finished_after_agent_push(self):
-        result = self.run_shell(r'''
-printf '42\n' >"$delegated_prs_file"
-snapshot() { printf '{"data":{"repository":{"pullRequests":{"nodes":[{"number":42,"headRefName":"feature","headRefOid":"new-head","title":"fix review"}]}}}}'; }
-status_quota_available() { :; }
-load_stale_rows() { stale=($'42\tupdated\tfeature\tnew-head\tfix review\t0'); }
-active_review_rows() { :; }
-approved_review_rows() { :; }
-reviewed_rows() { :; }
-unresolved_coderabbit_rows() { printf 'thread-1\tfile\t1\tfalse\n'; }
-agent_task_progress() { printf 'Codex Running\tReview task\tworking\n'; }
-latest_expiry() { printf '0\n'; }
-shared_expiry() { printf '0\n'; }
-show_status 60
-''')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('Finished CodeRabbit reviews:\n  #42 fix review', result.stdout)
-        self.assertNotIn('Queued PRs:\n  #42 ', result.stdout)
-
-    def test_completed_delegation_stays_finished_after_agent_push(self):
-        result = self.run_shell(r'''
-printf '42\n' >"$delegated_prs_file"
-snapshot() { printf '{"data":{"repository":{"pullRequests":{"nodes":[{"number":42,"headRefName":"feature","headRefOid":"new-head","title":"fix review"}]}}}}'; }
-status_quota_available() { :; }
-load_stale_rows() { stale=($'42\tupdated\tfeature\tnew-head\tfix review\t0'); }
-active_review_rows() { :; }
-approved_review_rows() { :; }
-reviewed_rows() { :; }
-unresolved_coderabbit_rows() { :; }
-agent_task_progress() { printf 'Codex Idle\tReview task\tdone\n'; }
-latest_expiry() { printf '0\n'; }
-shared_expiry() { printf '0\n'; }
-show_status 60
-''')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('Result: Agent completed review', result.stdout)
-        self.assertIn('Finished CodeRabbit reviews:\n  #42 fix review', result.stdout)
-        self.assertNotIn('Queued PRs:\n  #42 ', result.stdout)
-
-    def test_follow_up_approval_replaces_old_completed_delegation_label(self):
-        pr = self.pr(42, head='new-head')
-        pr['reviews']['nodes'] = [{
-            'author': {'login': 'coderabbitai'}, 'body': 'Review passed',
-            'state': 'APPROVED', 'commit': {'oid': 'new-head'},
-        }]
-        result = self.run_shell(r'''
-printf '42\n' >"$delegated_prs_file"
-snapshot() { cat; }
-status_quota_available() { :; }
-unresolved_coderabbit_rows() { :; }
-agent_task_progress() { printf 'Codex Idle\tReview task\tdone\n'; }
-show_status 60
-''', {'data': {'repository': {'pullRequests': {'nodes': [pr]}}}})
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('Result: Approved', result.stdout)
-        self.assertIn('Agent task: Codex Idle\tReview task', result.stdout)
-        self.assertNotIn('Result: Agent completed review', result.stdout)
-        self.assertNotIn('Queued PRs:\n  #42 ', result.stdout)
-
-    def test_agent_chosen_follow_up_review_returns_idle_pr_to_queue(self):
-        pr = self.pr(42, head='new-head')
-        pr['reviews']['nodes'] = [{
-            'author': {'login': 'coderabbitai'}, 'body': 'Earlier feedback',
-            'state': 'CHANGES_REQUESTED', 'commit': {'oid': 'old-head'},
-        }]
-        result = self.run_shell(r'''
-printf '1\n' >"$auto_merge_file"
-printf 'agent\n' >"$merge_after_delegation_file"
-printf '42\n' >"$delegated_prs_file"
-snapshot() { cat; }
-status_quota_available() { :; }
-unresolved_coderabbit_rows() { :; }
-agent_task_progress() { printf 'Codex Idle\tReview task\tWaiting for next review\n'; }
-latest_expiry() { printf '0\n'; }
-shared_expiry() { printf '0\n'; }
-show_status 60
-''', {'data': {'repository': {'pullRequests': {'nodes': [pr]}}}})
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('Queued PRs:\n  #42 ', result.stdout)
-        self.assertNotIn('Finished CodeRabbit reviews:\n  #42 ', result.stdout)
-
-    def test_required_follow_up_review_returns_idle_pr_to_queue(self):
-        pr = self.pr(42, head='new-head')
-        result = self.run_shell(r'''
-printf '1\n' >"$auto_merge_file"
-printf '0\n' >"$merge_after_delegation_file"
-printf '42\n' >"$delegated_prs_file"
-snapshot() { cat; }
-status_quota_available() { :; }
-unresolved_coderabbit_rows() { :; }
-agent_task_progress() { printf 'Codex Idle\tReview task\tdone\n'; }
-latest_expiry() { printf '0\n'; }
-shared_expiry() { printf '0\n'; }
-show_status 60
-''', {'data': {'repository': {'pullRequests': {'nodes': [pr]}}}})
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('Queued PRs:\n  #42 ', result.stdout)
-        self.assertNotIn('Finished CodeRabbit reviews:\n  #42 ', result.stdout)
-
     def test_active_follow_up_review_is_not_also_finished(self):
         pr = self.pr(42, head='new-head')
         context = pr['commits']['nodes'][0]['commit']['statusCheckRollup']['contexts']['nodes'][0]
         context['state'] = 'PENDING'
         context['description'] = 'Review in progress'
         result = self.run_shell(r'''
-printf '1\n' >"$auto_merge_file"
-printf 'agent\n' >"$merge_after_delegation_file"
-printf '42\n' >"$delegated_prs_file"
 snapshot() { cat; }
 status_quota_available() { :; }
 unresolved_coderabbit_rows() { :; }
@@ -3340,108 +2426,9 @@ show_status 60
         self.assertIn('Active reviews:\n  #42 ', result.stdout)
         self.assertNotIn('Finished CodeRabbit reviews:\n  #42 ', result.stdout)
 
-    def test_agent_decision_keeps_unresolved_feedback_in_finished_view(self):
-        pr = self.pr(42, head='new-head')
-        result = self.run_shell(r'''
-printf '1\n' >"$auto_merge_file"
-printf 'agent\n' >"$merge_after_delegation_file"
-printf '42\n' >"$delegated_prs_file"
-snapshot() { cat; }
-status_quota_available() { :; }
-unresolved_coderabbit_rows() { printf 'thread-1\tfile\t1\tfalse\n'; }
-agent_task_progress() { printf 'Codex Idle\tReview task\tdone\n'; }
-latest_expiry() { printf '0\n'; }
-shared_expiry() { printf '0\n'; }
-show_status 60
-''', {'data': {'repository': {'pullRequests': {'nodes': [pr]}}}})
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('Finished CodeRabbit reviews:\n  #42 ', result.stdout)
-        self.assertNotIn('Queued PRs:\n  #42 ', result.stdout)
-
-    def test_custom_delegation_prompt_replaces_project_placeholders(self):
-        result = self.run_shell(r'''
-delegation_prompt_mode_override=custom
-delegation_prompt_template_override='Fix {repo} PR #{pr_number}: {pr_title}\n{pr_url}\n{threads}'
-render_delegation_prompt 42 'title & details' 'thread-1 (src/app.py:7)'
-''')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('Fix example/repo PR #42: title & details', result.stdout)
-        self.assertIn('https://github.com/example/repo/pull/42', result.stdout)
-        self.assertIn('thread-1 (src/app.py:7)', result.stdout)
-
-    def test_pr_title_cannot_inject_prompt_placeholders(self):
-        result = self.run_shell(r'''
-delegation_prompt_mode_override=custom
-delegation_prompt_template_override='Title: {pr_title}
-Threads: {threads}'
-render_delegation_prompt 42 'Use {threads} and {repo}' 'thread-1'
-''')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('Title: Use {threads} and {repo}', result.stdout)
-        self.assertIn('Threads: thread-1', result.stdout)
-
-    def test_merge_guard_keeps_change_request_after_later_comment(self):
-        for reviews, merges in [
-            ([('CHANGES_REQUESTED', 'Please fix'), ('COMMENTED', 'One more note')], False),
-            ([('CHANGES_REQUESTED', 'Please fix'), ('APPROVED', 'Fixed'), ('COMMENTED', 'Nit')], True),
-        ]:
-            with self.subTest(reviews=reviews):
-                data = {
-                    'state': 'OPEN', 'headRefOid': 'head', 'mergeable': 'MERGEABLE',
-                    'mergeStateStatus': 'CLEAN', 'statusCheckRollup': [],
-                    'reviews': [{'author': {'login': 'alice'}, 'state': state,
-                                 'commit': {'oid': 'head'}, 'body': body}
-                                for state, body in reviews],
-                }
-                result = self.run_shell(r'''
-fixture=$(cat)
-gh() {
-  if [[ $* == *actions/runs* ]]; then echo '[{"workflow_runs":[]}]'; return; fi
-  if [[ $1 == pr && $2 == view ]]; then
-    printf '%s\n' "$fixture"
-  elif [[ $1 == api && $2 == graphql ]]; then
-    printf '%s\n' '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}}'
-  else
-    printf 'MERGE: %s\n' "$*"
-  fi
-}
-sleep() { :; }
-merge_pr_now 42 head squash 0 0
-''', data)
-                if merges:
-                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                    self.assertIn('MERGE: pr merge 42', result.stdout)
-                else:
-                    self.assertNotEqual(result.returncode, 0, result.stdout)
-                    self.assertNotIn('MERGE:', result.stdout)
-
-    def test_delegation_lists_triggering_threads_with_comma_and_space(self):
-        result = self.run_shell(r'''
-agent_mode_override=auto
-agent_host() { :; }
-python3() { [[ $2 == --owner ]] && echo claudeAgent; }
-unresolved_coderabbit_rows() { printf 'thread-1\tsrc/a.py\t1\tfalse\nthread-2\tsrc/b.py\t2\tfalse\n'; }
-matching_claude_session() { printf 'session\t/worktree\n'; }
-claude_session_state() { echo idle; }
-render_delegation_prompt() { printf 'threads=%s\n' "$3"; }
-auto_merge_instruction() { :; }
-resume_claude_session() { printf '%s\n' "$5"; }
-route_unresolved_review 42 branch head Title
-''')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertRegex(result.stdout, r'threads=thread-1 [^\n]*, thread-2 ')
-
-    def test_successful_delegation_leaves_no_routing_failure_lock(self):
-        result = self.run_shell(r'''
-clear_routing_failure 42
-compgen -G "$state_root/*routing-failure*" || echo clean
-''')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.strip(), 'clean')
-
     def test_repository_casing_ignores_longer_sibling_repository(self):
         result = self.run_shell(r'''
-touch "$state_root/Acme__Widget-Pro-snapshot.lock" "$state_root/Acme__Widget-Pro-auto-merge"
+touch "$state_root/Acme__Widget-Pro-snapshot.lock" "$state_root/Acme__Widget-Pro-ignore-drafts"
 configure_repo acme/widget
 printf '%s %s\n' "$repo" "$repo_key"
 ''')
@@ -3468,7 +2455,6 @@ desktop_notify Title Message 3>&1
         sources += '\n'.join(path.read_text() for path in SCRIPT.parent.glob('*.py'))
         suffixes = set(re.findall(r'\$state_root/\$repo_key-([a-z][a-z0-9.-]*[a-z])', sources))
         suffixes |= set(re.findall(r"replace\('/', '__'\)\}-([a-z][a-z0-9.-]*[a-z])", sources))
-        suffixes.discard('routing-failure')
         self.assertGreater(len(suffixes), 20)
         self.assertEqual(sorted(name for name in suffixes if not pattern.match(name)), [])
 
@@ -3484,9 +2470,8 @@ printf '%s\n' "$monitor_pid_file" "$monitor_lock_file"
 
     def test_remote_command_runs_under_bash_whatever_the_login_shell(self):
         result = self.run_shell(r'''
-agent_host() { echo desktop; }
 ssh() { printf 'args: %s\n' "$*"; cat; }
-remote_agent_command --task-progress $'multi\nline'
+ssh_queue_command desktop --task-progress $'multi\nline'
 ''')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('-o ServerAliveInterval=15', result.stdout)
@@ -3524,43 +2509,6 @@ echo "interrupted: $(claude_session_state session "$file")"
         self.assertEqual(result.stdout.splitlines(), [
             'long tool: running', 'dead tool: idle', 'interrupted: idle'])
 
-    def test_bulk_delegation_continues_after_a_failed_pr(self):
-        result = self.run_shell(r'''
-snapshot() { echo '{}'; }
-reviewed_rows() { printf '41\tfirst\thead\tFirst\n42\tsecond\thead\tSecond\n'; }
-route_unresolved_review() { printf 'routed %s\n' "$1"; [[ $1 != 41 ]]; }
-main --repo example/repo --delegate-all
-''')
-        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertEqual(result.stdout.splitlines(), ['routed 41', 'routed 42'])
-
-    def test_gui_prompts_match_cli_prompts(self):
-        import sys
-        sys.path.insert(0, str(SCRIPT.parent))
-        try:
-            import queue_gui_common
-        finally:
-            sys.path.remove(str(SCRIPT.parent))
-        for mode, expected in [
-            ('default', queue_gui_common.DEFAULT_DELEGATION_PROMPT),
-            ('short', queue_gui_common.SHORT_DELEGATION_PROMPT),
-            ('babysit', queue_gui_common.BABYSIT_DELEGATION_PROMPT),
-        ]:
-            with self.subTest(mode=mode):
-                result = self.run_shell(f'delegation_prompt_mode_override={mode}\ndelegation_prompt_template\n')
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(result.stdout.rstrip('\n'), expected)
-
-    def test_babysit_delegation_prompt_keeps_monitoring(self):
-        result = self.run_shell(r'''
-delegation_prompt_mode_override=babysit
-render_delegation_prompt 42 title thread-1
-''')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('Continue babysitting this PR', result.stdout)
-        self.assertIn('monitor CI and new review feedback', result.stdout)
-        self.assertNotIn('stop.', result.stdout.lower())
-
     def test_notification_sound_uses_configured_file_and_volume(self):
         result = self.run_shell(r'''
 sound="$state_root/custom.ogg"
@@ -3592,7 +2540,6 @@ cat "$state_root/player-args"
 claim_monitor() { :; }
 cleanup_monitor() { :; }
 monitor_snapshot() { printf '{}'; }
-route_all_unresolved() { :; }
 load_stale_rows() { stale=($'42\tnow\tbranch\thead\ttitle\t-'); }
 latest_expiry() { echo 0; }
 shared_expiry() { echo 0; }
@@ -3617,7 +2564,7 @@ main --repo example/repo
         result = self.run_shell(r'''
 quota_delay_notice=0
 desktop_notify() { echo "notified: $1"; }
-poll_wait_background_actions() { :; }
+poll_github_quota() { :; }
 quota_poll_sleep() { :; }
 gh() { printf '{"created_at":"%s"}\n' "$(date -u +%FT%TZ)"; }
 issue_comments() {
@@ -3648,7 +2595,7 @@ query_quota 42 title 2>&1 || echo "status $?"
         # OpenTubeX#3867: CodeRabbit answered after 32 minutes, and the
         # monitor asked again seven seconds later.
         result = self.run_shell(r'''
-poll_wait_background_actions() { :; }
+poll_github_quota() { :; }
 quota_poll_sleep() { :; }
 gh() { echo posted >&2; printf '{"created_at":"%s"}\n' "$(date -u +%FT%TZ)"; }
 asked=$(date -u -d '32 minutes ago' +%FT%TZ)
@@ -3675,7 +2622,7 @@ query_quota 42 title 2>&1 | grep posted
         # OpenTubeX#4086: CodeRabbit answered a cancelled check 20 minutes
         # late while the monitor waited for its check on OpenTubeX#4090.
         result = self.run_shell(r'''
-poll_wait_background_actions() { :; }
+poll_github_quota() { :; }
 quota_poll_sleep() { echo slept >>"$state_root/polls"; }
 gh() { printf '{"created_at":"%s"}\n' "$(date -u +%FT%TZ)"; }
 desktop_notify() { :; }
@@ -3711,7 +2658,6 @@ sort "$state_root/fetched" | uniq -c | awk '{print $2 ": " $1}'
 claim_monitor() { :; }
 cleanup_monitor() { :; }
 monitor_snapshot() { printf '{}'; }
-route_all_unresolved() { :; }
 load_stale_rows() { stale=($'42\tnow\tbranch\thead\ttitle\t-'); }
 latest_expiry() { echo 0; }
 shared_expiry() { echo 0; }
@@ -3753,7 +2699,7 @@ query_quota 42 title
         # retry or monitor restart posted another "rate limit" comment.
         result = self.run_shell(r'''
 desktop_notify() { :; }
-poll_wait_background_actions() { :; }
+poll_github_quota() { :; }
 # Ends the wait after the first poll.
 quota_poll_sleep() { exit 0; }
 gh() { [[ $* == *"-X POST"* ]] && echo posted >&2; printf '{"created_at":"%s"}\n' "$(date -u +%FT%TZ)"; }
@@ -3791,279 +2737,20 @@ check '10 minutes ago' ''
             'posted\nCancelled the quota check on PR #42; the next check asks CodeRabbit again.\n',
             '2026-12-02T17:15:35Z\nposted\n', ''])
 
-    def test_merge_uses_selected_method_without_github_auto_merge(self):
-        result = self.run_shell(r'''
-gh() {
-  if [[ $* == *actions/runs* ]]; then echo '[{"workflow_runs":[]}]'; return; fi
-  if [[ $1 == pr && $2 == view ]]; then
-    printf '%s\n' '{"state":"OPEN","headRefOid":"head","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","statusCheckRollup":[],"reviews":[]}'
-  elif [[ $1 == api && $2 == graphql ]]; then
-    printf '%s\n' '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}}'
-  else
-    printf '%s\n' "$*"
-  fi
-}
-merge_pr_now 42 head squash 1
-''')
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('pr merge 42 --repo example/repo --squash --match-head-commit head --delete-branch', result.stdout)
-        self.assertNotIn('--auto', result.stdout)
-
-    def test_merge_retries_transient_unstable_rollup(self):
-        result = self.run_shell(r'''
-sleep() { touch "$state_root/retried"; }
-gh() {
-  if [[ $* == *actions/runs* ]]; then echo '[{"workflow_runs":[]}]'; return; fi
-  if [[ $1 == pr && $2 == view ]]; then
-    status=UNSTABLE
-    [[ ! -f $state_root/retried ]] || status=CLEAN
-    printf '{"state":"OPEN","headRefOid":"head","mergeable":"MERGEABLE","mergeStateStatus":"%s","statusCheckRollup":[],"reviews":[]}\n' "$status"
-  elif [[ $1 == api ]]; then
-    printf '%s\n' '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[],"pageInfo":{"hasNextPage":false}}}}}}'
-  else
-    printf '%s\n' "$*"
-  fi
-}
-merge_pr_now 42 head squash 1 1
-''')
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('pr merge 42', result.stdout)
-
-    def test_quota_wait_rechecks_approval_actions_independently(self):
-        result = self.run_shell(r'''
-clock=100
-date() { if [[ $* == '-u +%s' ]]; then echo "$clock"; else command date "$@"; fi; }
-sleep() { clock=$((clock + $1)); }
-desktop_notify() { :; }
-auto_merge_enabled() { return 0; }
-merge_after_approval_enabled() { return 0; }
-process_approval_actions_async() { echo "approval retry at $clock"; }
-wait_until 230 quiet
-''')
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('approval retry at 160', result.stdout)
-        self.assertIn('approval retry at 220', result.stdout)
-
-    def test_merge_never_accepts_persistent_unstable_rollup(self):
-        result = self.run_shell(r'''
-sleep() { :; }
-gh() {
-  if [[ $1 == pr && $2 == view ]]; then
-    printf '%s\n' '{"state":"OPEN","headRefOid":"head","mergeable":"MERGEABLE","mergeStateStatus":"UNSTABLE","statusCheckRollup":[],"reviews":[]}'
-  else
-    echo 'unexpected merge' >&2
-    return 99
-  fi
-}
-merge_pr_now 42 head squash 1 1
-''')
-        self.assertNotEqual(result.returncode, 0)
-        self.assertNotIn('unexpected merge', result.stderr)
-
-    def test_quota_approval_worker_fetches_fresh_snapshot(self):
-        result = self.run_shell(r'''
-monitor_snapshot() { echo 'fresh snapshot'; }
-queue_approved_thread_archives() { [[ $1 == 'fresh snapshot' ]] || exit 98; }
-merge_approved_reviews() { [[ $1 == 'fresh snapshot' ]] || exit 99; echo 'fresh merge check'; }
-process_approval_actions_async
-wait
-''')
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('fresh merge check', result.stdout)
-
-    def test_merge_accepts_clean_pr_with_cancelled_nonblocking_check(self):
-        result = self.run_shell(r'''
-gh() {
-  if [[ $* == *actions/runs* ]]; then echo '[{"workflow_runs":[]}]'; return; fi
-  if [[ $1 == pr && $2 == view ]]; then
-    printf '%s\n' '{"state":"OPEN","headRefOid":"head","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","statusCheckRollup":[{"status":"COMPLETED","conclusion":"CANCELLED"},{"status":"COMPLETED","conclusion":"SUCCESS"}],"reviews":[]}'
-  elif [[ $1 == api && $2 == graphql ]]; then
-    printf '%s\n' '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}}'
-  else
-    printf '%s\n' "$*"
-  fi
-}
-merge_pr_now 42 head squash 1
-''')
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('pr merge 42', result.stdout)
-
-    def test_admin_merge_accepts_prior_head_changes_requested_with_clear_checks(self):
-        result = self.run_shell(r'''
-gh() {
-  if [[ $* == *actions/runs* ]]; then echo '[{"workflow_runs":[]}]'; return; fi
-  if [[ $1 == pr && $2 == view ]]; then
-    printf '%s\n' '{"state":"OPEN","headRefOid":"head","mergeable":"MERGEABLE","mergeStateStatus":"BLOCKED","statusCheckRollup":[],"reviews":[{"author":{"login":"coderabbitai"},"state":"CHANGES_REQUESTED","commit":{"oid":"old-head"},"body":"Earlier feedback"}]}'
-  elif [[ $1 == api && $2 == graphql ]]; then
-    printf '%s\n' '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}}'
-  else
-    printf '%s\n' "$*"
-  fi
-}
-merge_pr_now 42 head squash 0 1
-''')
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('pr merge 42 --repo example/repo --squash --match-head-commit head --admin', result.stdout)
-
-    def test_admin_merge_accepts_resolved_current_head_changes_requested(self):
-        result = self.run_shell(r'''
-gh() {
-  if [[ $* == *actions/runs* ]]; then echo '[{"workflow_runs":[]}]'; return; fi
-  if [[ $1 == pr && $2 == view ]]; then
-    printf '%s\n' '{"state":"OPEN","headRefOid":"head","mergeable":"MERGEABLE","mergeStateStatus":"BLOCKED","statusCheckRollup":[],"reviews":[{"author":{"login":"coderabbitai"},"state":"CHANGES_REQUESTED","commit":{"oid":"head"},"body":"Actionable comments posted: 1"}]}'
-  elif [[ $1 == api && $2 == graphql ]]; then
-    printf '%s\n' '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}}'
-  else
-    printf '%s\n' "$*"
-  fi
-}
-merge_pr_now 42 head squash 0 1
-''')
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('pr merge 42 --repo example/repo --squash --match-head-commit head --admin', result.stdout)
-
-    def test_admin_merge_ignores_superseded_failed_check_attempt(self):
-        result = self.run_shell(r'''
-gh() {
-  if [[ $* == *actions/runs* ]]; then echo '[{"workflow_runs":[]}]'; return; fi
-  if [[ $1 == pr && $2 == view ]]; then
-    printf '%s\n' '{"state":"OPEN","headRefOid":"head","mergeable":"MERGEABLE","mergeStateStatus":"BLOCKED","statusCheckRollup":[{"__typename":"CheckRun","name":"e2e","workflowName":"E2E Tests","startedAt":"2026-09-25T06:58:14Z","status":"COMPLETED","conclusion":"FAILURE"},{"__typename":"CheckRun","name":"e2e","workflowName":"E2E Tests","startedAt":"2026-09-25T07:01:37Z","status":"COMPLETED","conclusion":"SUCCESS"}],"reviews":[{"author":{"login":"coderabbitai"},"state":"CHANGES_REQUESTED","commit":{"oid":"old-head"},"body":"Earlier feedback"}]}'
-  elif [[ $1 == api && $2 == graphql ]]; then
-    printf '%s\n' '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}}'
-  else
-    printf '%s\n' "$*"
-  fi
-}
-merge_pr_now 42 head squash 0 1
-''')
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('pr merge 42 --repo example/repo --squash --match-head-commit head --admin', result.stdout)
-
-    def test_merge_orders_check_attempts_by_job_id_not_start_time(self):
-        # From PR #2566: GitHub reported the cancelled attempt as starting after
-        # both re-runs that replaced it.
-        rollup = [
-            {'__typename': 'CheckRun', 'name': 'Release Note', 'workflowName': 'Validate Release Note',
-             'status': 'COMPLETED', 'conclusion': conclusion, 'startedAt': started,
-             'detailsUrl': f'https://github.com/example/repo/actions/runs/1/job/{job}'}
-            for conclusion, started, job in [
-                ('CANCELLED', '2026-11-01T09:51:42Z', 124800893783),
-                ('SUCCESS', '2026-11-01T09:37:27Z', 124809102246),
-                ('SUCCESS', '2026-11-01T09:27:28Z', 124801034099),
-            ]
-        ]
-        result = self.run_shell(r'''
-fixture_rollup=$(cat)
-gh() {
-  if [[ $* == *actions/runs* ]]; then echo '[{"workflow_runs":[]}]'; return; fi
-  if [[ $1 == pr && $2 == view ]]; then
-    jq -c '{state:"OPEN",headRefOid:"head",mergeable:"MERGEABLE",mergeStateStatus:"CLEAN",statusCheckRollup:.,reviews:[]}' <<<"$fixture_rollup"
-  elif [[ $1 == api && $2 == graphql ]]; then
-    printf '%s\n' '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}}'
-  else
-    printf '%s\n' "$*"
-  fi
-}
-merge_pr_now 42 head squash 0 1
-''', rollup)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('pr merge 42 --repo example/repo --squash --match-head-commit head --admin', result.stdout)
-
-        rollup[1]['conclusion'] = 'FAILURE'
-        rollup[1]['detailsUrl'] = rollup[1]['detailsUrl'].replace('124809102246', '124809102247')
-        rollup.append({**rollup[0], 'conclusion': 'SUCCESS', 'startedAt': '2026-11-01T10:00:00Z'})
-        result = self.run_shell(r'''
-fixture_rollup=$(cat)
-gh() {
-  if [[ $* == *actions/runs* ]]; then echo '[{"workflow_runs":[]}]'; return; fi
-  [[ $1 == pr && $2 == view ]] &&
-    jq -c '{state:"OPEN",headRefOid:"head",mergeable:"MERGEABLE",mergeStateStatus:"CLEAN",statusCheckRollup:.,reviews:[]}' <<<"$fixture_rollup"
-}
-merge_pr_now 42 head squash 0 1
-''', rollup)
-        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn('"failedChecks":["Release Note"]', result.stderr)
-
-    def test_merge_rechecks_transient_pending_rollup_before_refusing(self):
-        result = self.run_shell(r'''
-gh() {
-  if [[ $* == *actions/runs* ]]; then echo '[{"workflow_runs":[]}]'; return; fi
-  if [[ $1 == pr && $2 == view ]]; then
-    if [[ ! -f $state_root/viewed ]]; then
-      touch "$state_root/viewed"
-      printf '%s\n' '{"state":"OPEN","headRefOid":"head","mergeable":"MERGEABLE","mergeStateStatus":"BLOCKED","statusCheckRollup":[{"__typename":"CheckRun","name":"e2e","workflowName":"E2E Tests","status":"IN_PROGRESS","conclusion":null}],"reviews":[{"author":{"login":"coderabbitai"},"state":"CHANGES_REQUESTED","commit":{"oid":"old-head"},"body":"Earlier feedback"}]}'
-    else
-      printf '%s\n' '{"state":"OPEN","headRefOid":"head","mergeable":"MERGEABLE","mergeStateStatus":"BLOCKED","statusCheckRollup":[{"__typename":"CheckRun","name":"e2e","workflowName":"E2E Tests","status":"COMPLETED","conclusion":"SUCCESS"}],"reviews":[{"author":{"login":"coderabbitai"},"state":"CHANGES_REQUESTED","commit":{"oid":"old-head"},"body":"Earlier feedback"}]}'
-    fi
-  elif [[ $1 == api && $2 == graphql ]]; then
-    printf '%s\n' '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}}'
-  else
-    printf '%s\n' "$*"
-  fi
-}
-sleep() { :; }
-merge_pr_now 42 head squash 0 1
-''')
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('pr merge 42 --repo example/repo --squash --match-head-commit head --admin', result.stdout)
-
-    def test_admin_merge_refuses_newer_pending_check_attempt(self):
-        result = self.run_shell(r'''
-sleep() { :; }
-gh() {
-  if [[ $1 == pr && $2 == view ]]; then
-    printf '%s\n' '{"state":"OPEN","headRefOid":"head","mergeable":"MERGEABLE","mergeStateStatus":"BLOCKED","statusCheckRollup":[{"__typename":"CheckRun","name":"e2e","workflowName":"E2E Tests","startedAt":"2026-09-25T06:58:14Z","status":"COMPLETED","conclusion":"SUCCESS"},{"__typename":"CheckRun","name":"e2e","workflowName":"E2E Tests","startedAt":"2026-09-25T07:01:37Z","status":"IN_PROGRESS","conclusion":null}],"reviews":[]}'
-  elif [[ $1 == pr && $2 == merge ]]; then
-    printf 'UNSAFE MERGE\n'
-  fi
-}
-merge_pr_now 42 head squash 0 1
-''')
-        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertNotIn('UNSAFE MERGE', result.stdout)
-
-    def test_admin_merge_keeps_checks_from_different_workflows_separate(self):
-        result = self.run_shell(r'''
-gh() {
-  if [[ $1 == pr && $2 == view ]]; then
-    printf '%s\n' '{"state":"OPEN","headRefOid":"head","mergeable":"MERGEABLE","mergeStateStatus":"BLOCKED","statusCheckRollup":[{"__typename":"CheckRun","name":"e2e","workflowName":"Required E2E","startedAt":"2026-09-25T06:58:14Z","status":"COMPLETED","conclusion":"FAILURE"},{"__typename":"CheckRun","name":"e2e","workflowName":"Optional E2E","startedAt":"2026-09-25T07:01:37Z","status":"COMPLETED","conclusion":"SUCCESS"}],"reviews":[]}'
-  elif [[ $1 == pr && $2 == merge ]]; then
-    printf 'UNSAFE MERGE\n'
-  fi
-}
-merge_pr_now 42 head squash 0 1
-''')
-        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertNotIn('UNSAFE MERGE', result.stdout)
-
-    def test_merge_without_admin_still_refuses_blocked_review(self):
-        result = self.run_shell(r'''
-gh() {
-  if [[ $1 == pr && $2 == view ]]; then
-    printf '%s\n' '{"state":"OPEN","headRefOid":"head","mergeable":"MERGEABLE","mergeStateStatus":"BLOCKED","statusCheckRollup":[],"reviews":[{"author":{"login":"coderabbitai"},"state":"CHANGES_REQUESTED","commit":{"oid":"head"},"body":"Earlier feedback"}]}'
-  elif [[ $1 == pr && $2 == merge ]]; then
-    printf 'UNSAFE MERGE\n'
-  fi
-}
-merge_pr_now 42 head squash 0 0
-''')
-        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertNotIn('UNSAFE MERGE', result.stdout)
-
     def test_monitor_state_export_and_import_round_trip(self):
         result = self.run_shell(r'''
-printf 'claude\n' >"$auto_delegate_file"
+printf 'desktop\n' >"$agent_host_file"
 printf '7\n9\n' >"$queue_order_file"
 printf 'old\n' >"$state_root/example__repo-excluded-authors"
 state=$(export_monitor_state all)
-jq -e '.["auto-delegate"] == "claude\n" and .["order.txt"] == "7\n9\n" and .["auto-merge"] == null' <<<"$state" >/dev/null || exit 41
+jq -e '.["agent-host"] == "desktop\n" and .["order.txt"] == "7\n9\n" and .["ignore-drafts"] == null' <<<"$state" >/dev/null || exit 41
 settings=$(export_monitor_state settings)
 jq -e 'has("order.txt") | not' <<<"$settings" >/dev/null || exit 42
-rm -f "$auto_delegate_file" "$queue_order_file"
-printf '1\n' >"$auto_merge_file"
+rm -f "$agent_host_file" "$queue_order_file"
+printf '1\n' >"$ignore_drafts_file"
 jq -c '. + {"../evil": "x", "excluded-authors": null}' <<<"$state" | import_monitor_state
-[[ $(<"$auto_delegate_file") == claude && $(<"$queue_order_file") == $'7\n9' ]] || exit 43
-[[ ! -e $auto_merge_file && ! -e $state_root/example__repo-excluded-authors ]] || exit 44
+[[ $(<"$agent_host_file") == desktop && $(<"$queue_order_file") == $'7\n9' ]] || exit 43
+[[ ! -e $ignore_drafts_file && ! -e $state_root/example__repo-excluded-authors ]] || exit 44
 [[ ! -e $state_root/evil && ! -e $state_root/example__repo-../evil ]] || exit 45
 ''')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -4109,14 +2796,12 @@ paste -sd ' ' "$queue_order_file"
 printf 'pi\n' >"$monitor_host_file"
 ssh_queue_command() { echo "ssh $*"; }
 main --repo example/repo --cached-status
-main --repo example/repo --delegate 4 --delegate 5
 main --repo example/repo --set-order 3 1
 main --repo example/repo --stop-monitor
 main --repo example/repo && echo started-here || echo "refused $?"
 ''')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('ssh pi --cached-status --local-monitor', result.stdout)
-        self.assertIn('ssh pi --delegate 4 --delegate 5 --local-monitor', result.stdout)
         self.assertIn('ssh pi --set-order 3 1 --local-monitor', result.stdout)
         self.assertIn('ssh pi --stop-monitor --local-monitor', result.stdout)
         self.assertNotIn('started-here', result.stdout)
@@ -4161,7 +2846,7 @@ printf 'pi-agent\n' >"$state_root/me__old-agent-host"
 printf 'keep\n' >"$state_root/me__old-pro-order.txt"
 printf 'default\n' >"$state_root/me__New-agent-host"
 : >"$state_root/me__old-order.txt.lock"
-: >"$state_root/me__old-pending-archives.tsv.scan.lock"
+: >"$state_root/me__old-skipped-heads.tsv.lock"
 : >"$state_root/me__old-pro-order.txt.lock"
 local_monitor_pid() { [[ -f $state_root/running-$repo_key ]] && echo 42; }
 stop_local_monitor() { rm "$state_root/running-$repo_key"; echo "stopped $repo"; }
@@ -4206,9 +2891,6 @@ claim_monitor() { :; }
 # The real one also stops the test shell's children.
 cleanup_monitor() { rm -f "$monitor_pid_file"; }
 monitor_snapshot() { echo open; }
-route_all_unresolved_async() { :; }
-process_approval_actions_async() { :; }
-process_thread_archives_async() { :; }
 prune_state_files() { :; }
 load_stale_rows() { stale=(); }
 desktop_notify() { :; }
@@ -4221,7 +2903,7 @@ stop_local_monitor >/dev/null
 : >"$monitor_wanted_file"
 printf '1\n' >"$stop_when_empty_file"
 unset -f wait_on_empty_queue
-source "$script_dir/lib/delegation.sh"
+source "$script_dir/lib/queue-state.sh"
 wait_on_empty_queue >/dev/null || [[ -f $monitor_wanted_file ]] || echo 'forgotten when it stops on an empty queue'
 ''')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -4338,22 +3020,22 @@ start_local_monitor() { echo started-local; }
 ssh_queue_command() {
   case $2 in
     --monitor-info) echo '{"machineId":"pi-id","pid":20}' ;;
-    --export-state) echo '{"order.txt":"8\n","agent-host":"elsewhere\n","auto-merge":"1\n"}' ;;
+    --export-state) echo '{"order.txt":"8\n","agent-host":"elsewhere\n","stop-when-empty":"1\n"}' ;;
     *) echo "ssh $*" ;;
   esac
 }
 move_monitor local
 [[ ! -e $monitor_host_file ]] || exit 41
-echo "agent host: $(<"$agent_host_file") order: $(<"$queue_order_file") merge: $(<"$auto_merge_file")"
+echo "agent host: $(<"$agent_host_file") order: $(<"$queue_order_file") stop: $(<"$stop_when_empty_file")"
 ''')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('ssh pi --stop-monitor --local-monitor', result.stdout)
         self.assertIn('started-local', result.stdout)
-        self.assertIn('agent host: desktop order: 8 merge: 1', result.stdout)
+        self.assertIn('agent host: desktop order: 8 stop: 1', result.stdout)
 
     def test_sync_settings_sends_receives_and_never_wipes(self):
         result = self.run_shell(r'''
-printf 'claude\n' >"$auto_delegate_file"
+printf 'docs*\n' >"$excluded_titles_file"
 printf '4\n' >"$queue_order_file"
 ssh_queue_command() {
   case $2 in
@@ -4362,17 +3044,17 @@ ssh_queue_command() {
   esac
 }
 sync_settings laptop send
-remote_settings='{"auto-merge":"1\n","agent-host":"\n","auto-delegate":null}' sync_settings laptop receive
-echo "local: merge=$(<"$auto_merge_file") delegate=$([[ -e $auto_delegate_file ]] && echo kept || echo removed) order=$(<"$queue_order_file")"
-remote_settings='{"auto-merge":null,"auto-delegate":null}' sync_settings laptop receive
-[[ -e $auto_merge_file ]] || exit 41
-rm -f "$auto_merge_file"
+remote_settings='{"stop-when-empty":"1\n","agent-host":"\n","excluded-titles":null}' sync_settings laptop receive
+echo "local: stop=$(<"$stop_when_empty_file") titles=$([[ -e $excluded_titles_file ]] && echo kept || echo removed) order=$(<"$queue_order_file")"
+remote_settings='{"stop-when-empty":null,"excluded-titles":null}' sync_settings laptop receive
+[[ -e $stop_when_empty_file ]] || exit 41
+rm -f "$stop_when_empty_file"
 sync_settings laptop send
 ''')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('import on laptop: {"auto-delegate":"claude\\n"}', result.stdout)
+        self.assertIn('import on laptop: {"excluded-titles":"docs*\\n"}', result.stdout)
         self.assertIn('Received the settings for example/repo from laptop.', result.stdout)
-        self.assertIn('local: merge=1 delegate=removed order=4', result.stdout)
+        self.assertIn('local: stop=1 titles=removed order=4', result.stdout)
         self.assertIn('No settings for example/repo on laptop; nothing to sync.', result.stdout)
         self.assertIn('No settings for example/repo on this device; nothing to sync.', result.stdout)
         self.assertEqual(result.stdout.count('import on laptop'), 1, result.stdout)
@@ -4400,459 +3082,6 @@ main --repo example/repo --move-monitor pi --if-running
         self.assertIn('The monitor for example/repo is not running; it stays on this device.', result.stdout)
         self.assertNotIn('UNEXPECTED', result.stdout)
 
-    def test_merge_refuses_queued_workflow_run_missing_from_rollup(self):
-        for runs, message in [
-            ('[{"workflow_runs":[{"name":"E2E Tests","status":"queued"},{"name":"Linter","status":"completed"}]}]',
-             'workflow runs are pending: E2E Tests.'),
-            ('{"message":"Not Found"}', 'workflow run status is unavailable.'),
-        ]:
-            with self.subTest(message=message):
-                result = self.run_shell(r'''
-fixture_runs=$(cat)
-gh() {
-  if [[ $* == *actions/runs?head_sha=head* ]]; then
-    printf '%s\n' "$fixture_runs"
-  elif [[ $1 == pr && $2 == view ]]; then
-    printf '%s\n' '{"state":"OPEN","headRefOid":"head","mergeable":"MERGEABLE","mergeStateStatus":"BLOCKED","statusCheckRollup":[{"__typename":"CheckRun","name":"lint","status":"COMPLETED","conclusion":"SUCCESS"}],"reviews":[]}'
-  elif [[ $1 == api && $2 == graphql ]]; then
-    printf '%s\n' '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}}'
-  else
-    printf 'UNSAFE MERGE: %s\n' "$*"
-  fi
-}
-merge_pr_now 2519 head squash 1 1
-''', json.loads(runs))
-                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-                self.assertNotIn('UNSAFE MERGE', result.stdout)
-                self.assertIn(f'PR #2519 {"is not ready to merge: " if "pending" in message else ""}{message}',
-                              result.stderr)
-
-    def test_merge_refuses_pending_ci(self):
-        result = self.run_shell(r'''
-sleep() { :; }
-gh() {
-  printf '%s\n' '{"state":"OPEN","headRefOid":"head","mergeable":"MERGEABLE","mergeStateStatus":"BLOCKED","statusCheckRollup":[{"status":"IN_PROGRESS","conclusion":""}]}'
-}
-merge_pr_now 42 head rebase 0 1
-''')
-        self.assertNotEqual(result.returncode, 0)
-
-    def test_merge_refuses_pending_review_bot_check_even_with_clean_merge_state(self):
-        result = self.run_shell(r'''
-sleep() { :; }
-gh() {
-  if [[ $1 == pr && $2 == view ]]; then
-    printf '%s\n' '{"state":"OPEN","headRefOid":"head","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","statusCheckRollup":[{"__typename":"CheckRun","name":"Sourcery review","status":"IN_PROGRESS","conclusion":null}],"reviews":[]}'
-  elif [[ $1 == pr && $2 == merge ]]; then
-    touch "$state_root/merged"
-  fi
-}
-merge_pr_now 42 head squash 0 1
-''')
-        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('"pendingChecks":["Sourcery review"]', result.stderr)
-
-    def test_merge_refuses_unresolved_review_thread(self):
-        result = self.run_shell(r'''
-gh() {
-  if [[ $1 == pr && $2 == view ]]; then
-    printf '%s\n' '{"state":"OPEN","headRefOid":"head","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","statusCheckRollup":[],"reviews":[]}'
-  elif [[ $1 == api && $2 == graphql ]]; then
-    printf '%s\n' '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[{"id":"thread-1","isResolved":false,"path":"e2e/tests/offline/android-native-screen.spec.mjs","comments":{"nodes":[{"author":{"login":"revixappdev"}}]}}],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}}'
-  elif [[ $1 == pr && $2 == merge ]]; then
-    touch "$state_root/merged"
-  fi
-}
-merge_pr_now 42 head squash 0 1
-''')
-        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('revixappdev', result.stderr)
-        self.assertIn('e2e/tests/offline/android-native-screen.spec.mjs', result.stderr)
-
-    def test_merge_refuses_unavailable_review_thread_status(self):
-        result = self.run_shell(r'''
-gh() { printf '%s\n' '{"data":{"repository":{"pullRequest":{"reviewThreads":null}}}}'; }
-merge_review_threads_clear 42
-''')
-        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('review thread status is unavailable', result.stderr)
-
-    def test_merge_runs_on_configured_agent_host(self):
-        result = self.run_shell(r'''
-printf '%s\n' desktop >"$agent_host_file"
-printf '%s\n' rebase >"$merge_method_file"
-printf '%s\n' 0 >"$delete_branch_file"
-printf '%s\n' 1 >"$merge_admin_file"
-ssh() { printf '%s\n' "$*"; cat; }
-route_merge_pr 42 head
-''')
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('desktop', result.stdout)
-        self.assertIn('--merge-now', result.stdout)
-        self.assertIn('rebase', result.stdout)
-        self.assertIn('--merge-now 42 head rebase 0 1', result.stdout)
-
-    def test_archive_runs_on_configured_agent_host(self):
-        result = self.run_shell(r'''
-printf '%s\n' desktop >"$agent_host_file"
-remote_agent_command() { printf '%s %s %s\n' "$(agent_host)" "$remote_command_timeout" "$*"; }
-route_archive_codex_thread feature head
-''')
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('desktop', result.stdout)
-        self.assertIn('60', result.stdout)
-        self.assertIn('--archive-task feature head --local-agents', result.stdout)
-
-    def test_archive_waits_for_matching_codex_task_to_be_idle(self):
-        result = self.run_shell(r'''
-matching_codex_session() { printf 'session-1\t%s\n' "$state_root/worktree"; }
-codex_session_state() { printf 'running\n'; }
-archive_codex_thread() { touch "$state_root/archived"; }
-archive_matching_codex_thread feature head
-[[ ! -e $state_root/archived ]]
-''')
-        self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
-        self.assertIn('deferring archive', result.stdout)
-
-    def test_archive_archives_idle_matching_codex_task(self):
-        result = self.run_shell(r'''
-matching_codex_session() { printf 'session-1\t%s\n' "$state_root/worktree"; }
-codex_session_state() { printf 'idle\n'; }
-archive_codex_thread() { printf '%s\n' "$1"; }
-archive_matching_codex_thread feature head
-''')
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(result.stdout.strip(), 'session-1')
-
-    def test_archive_uses_desktop_daemon_when_available(self):
-        result = self.run_shell(r'''
-# A long $TMPDIR would exceed the AF_UNIX socket path limit.
-codex_home=$(mktemp -d /tmp/crq.XXXXXX)
-trap 'rm -rf -- "$codex_home"' EXIT
-mkdir -p "$codex_home/app-server-control"
-python3 - "$codex_home/app-server-control/app-server-control.sock" <<'PY'
-import socket, sys
-sock = socket.socket(socket.AF_UNIX)
-sock.bind(sys.argv[1])
-sock.close()
-PY
-codex_thread_is_archived() { return 1; }
-codex() { printf '%s\n' "$*"; }
-archive_codex_thread 12345678-1234-1234-1234-123456789abc
-''')
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('archive --remote unix://', result.stdout)
-        self.assertIn('12345678-1234-1234-1234-123456789abc', result.stdout)
-
-    def test_archive_lookup_survives_deleted_worktree(self):
-        result = self.run_shell(r'''
-codex_state_db="$state_root/state.sqlite"
-python3 - "$codex_state_db" <<'PY'
-import sqlite3, sys
-with sqlite3.connect(sys.argv[1]) as db:
-    db.execute('CREATE TABLE threads (id TEXT, originator TEXT, git_origin_url TEXT, git_branch TEXT, git_sha TEXT, thread_source TEXT)')
-    db.execute('INSERT INTO threads (id, originator, git_origin_url, git_branch, git_sha) VALUES (?, ?, ?, ?, ?)',
-               ('session-1', 'Codex Desktop', 'git@github.com:example/repo.git', 'feature', 'old-head'))
-PY
-matching_codex_session() { return 1; }
-find_codex_session_id feature merged-head
-''')
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(result.stdout.strip(), 'session-1')
-
-    def test_archive_lookup_finds_earlier_pr_created_by_same_task(self):
-        result = self.run_shell(r'''
-codex_home="$state_root/codex"
-codex_sessions_root="$codex_home/sessions"
-codex_state_db="$state_root/state.sqlite"
-mkdir -p "$codex_sessions_root" "$codex_home/archived_sessions"
-python3 - "$codex_state_db" <<'PY'
-import sqlite3, sys
-with sqlite3.connect(sys.argv[1]) as db:
-    db.execute('CREATE TABLE threads (id TEXT, originator TEXT, git_origin_url TEXT, git_branch TEXT, git_sha TEXT, thread_source TEXT)')
-    db.execute('INSERT INTO threads (id, originator, git_origin_url, git_branch, git_sha) VALUES (?, ?, ?, ?, ?)',
-               ('session-1', 'Codex Desktop', 'git@github.com:example/repo.git', 'later-branch', 'later-head'))
-PY
-printf '%s\n' \
-  '{"type":"session_meta","payload":{"session_id":"session-1","originator":"Codex Desktop","git":{"repository_url":"git@github.com:example/repo.git"}}}' \
-  '{"type":"event_msg","payload":{"message":"Created PR for earlier-branch"}}' \
-  >"$codex_home/archived_sessions/rollout-session-1.jsonl"
-matching_codex_session() { return 1; }
-find_codex_session_id earlier-branch merged-head
-''')
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(result.stdout.strip(), 'session-1')
-
-    def test_approval_queues_archive_without_archiving_before_merge(self):
-        result = self.run_shell(r'''
-printf '1\n' >"$archive_after_merge_file"
-approved_archive_rows() { printf '42\tfeature\thead\tTitle\n'; }
-agent_codex_session_id() { printf 'session-1\n'; }
-route_archive_codex_thread() { printf 'called\n' >>"$state_root/calls"; }
-queue_approved_thread_archives '{}'
-cat "$pending_archives_file"
-[[ ! -e $state_root/calls ]]
-''')
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('42\tfeature\thead\tTitle', result.stdout)
-        self.assertIn('session-1', result.stdout)
-
-    def test_monitor_reaches_queue_while_archive_host_is_slow(self):
-        result = self.run_shell(r'''
-printf '1\n' >"$archive_after_merge_file"
-claim_monitor() { :; }
-cleanup_monitor() { :; }
-monitor_snapshot() { printf '{}\n'; }
-route_all_unresolved_async() { :; }
-merge_approved_reviews() { :; }
-shared_expiry() { echo 0; }
-archive_gate() {
-  timeout 1 bash -c 'until [[ -f $1 ]]; do sleep 0.01; done' test "$state_root/queue-reached"
-}
-queue_approved_thread_archives() { :; }
-process_pending_thread_archives() { archive_gate; printf 'Archive completed after queue progressed\n'; }
-load_stale_rows() { touch "$state_root/queue-reached"; stale=(); }
-wait_on_empty_queue() { return 1; }
-main --repo example/repo
-''')
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('Archive completed after queue progressed', result.stdout)
-
-    def test_merged_pr_uses_saved_session_after_branch_disappears(self):
-        result = self.run_shell(r'''
-printf '1\n' >"$archive_after_merge_file"
-printf '42\tfeature\thead\tTitle\tsession-1\n' >"$pending_archives_file"
-gh() { printf '{"state":"MERGED","headRefOid":"head"}\n'; }
-route_archive_codex_thread() { printf '%s\n' "$3" >"$state_root/target"; }
-process_pending_thread_archives '{}'
-cat "$state_root/target"
-''')
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(result.stdout.splitlines()[-1], 'session-1')
-
-    def test_archive_scan_preserves_entries_queued_during_remote_lookup(self):
-        result = self.run_shell(r'''
-printf '1\n' >"$archive_after_merge_file"
-printf '42\tfeature\thead\tTitle\tsession-1\n' >"$pending_archives_file"
-gh() { printf '{"state":"MERGED","headRefOid":"head"}\n'; }
-route_archive_codex_thread() {
-  queue_pending_archive 43 next-feature next-head 'Next PR' session-2
-}
-process_pending_thread_archives '{}'
-cat "$pending_archives_file"
-cat "$archived_heads_file"
-''')
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('43\tnext-feature\tnext-head\tNext PR\tsession-2', result.stdout)
-        self.assertNotIn('42\tfeature\thead', result.stdout)
-        self.assertIn('42\thead', result.stdout)
-
-    def test_archive_background_workers_do_not_overlap(self):
-        result = self.run_shell(r'''
-printf '1\n' >"$archive_after_merge_file"
-process_pending_thread_archives() {
-  touch "$state_root/archive-started"
-  timeout 1 bash -c 'until [[ -f $1 ]]; do sleep 0.01; done' test "$state_root/archive-release"
-  printf 'called\n' >>"$state_root/archive-calls"
-}
-process_thread_archives_async '{}'
-timeout 1 bash -c 'until [[ -f $1 ]]; do sleep 0.01; done' test "$state_root/archive-started"
-process_thread_archives_async '{}'
-second_worker=$!
-wait "$second_worker"
-touch "$state_root/archive-release"
-wait
-cat "$state_root/archive-calls"
-''')
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(result.stdout.strip(), 'called')
-
-    def test_merged_head_is_archived_only_once(self):
-        result = self.run_shell(r'''
-printf '1\n' >"$archive_after_merge_file"
-approved_archive_rows() { printf '42\tfeature\thead\tTitle\n'; }
-gh() { printf '{"state":"MERGED","headRefOid":"head"}\n'; }
-agent_codex_session_id() { :; }
-route_archive_codex_thread() { printf 'called\n' >>"$state_root/calls"; }
-queue_approved_thread_archives '{}'
-process_pending_thread_archives '{}'
-queue_approved_thread_archives '{}'
-process_pending_thread_archives '{}'
-cat "$state_root/calls"
-''')
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(result.stdout.count('called'), 1)
-
-    def test_merged_pr_without_codex_task_leaves_pending_archives(self):
-        result = self.run_shell(r'''
-printf '1\n' >"$archive_after_merge_file"
-printf '42\tfeature\thead\tTitle\t\n43\tother\tother-head\tOther\t\n' >"$pending_archives_file"
-gh() { printf '{"state":"MERGED","headRefOid":"%s"}\n' "$([[ $3 == 42 ]] && echo head || echo other-head)"; }
-route_archive_codex_thread() { [[ $1 == feature ]] && return 2; return 1; }
-process_pending_thread_archives '{}'
-cat "$pending_archives_file"
-''')
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertNotIn('42\tfeature', result.stdout)
-        self.assertIn('43\tother\tother-head', result.stdout)
-
-    def test_open_pr_keeps_pending_archive_without_archiving(self):
-        result = self.run_shell(r'''
-printf '1\n' >"$archive_after_merge_file"
-printf '42\tfeature\thead\tTitle\n' >"$pending_archives_file"
-gh() { printf '{"state":"OPEN","headRefOid":"head"}\n'; }
-route_archive_codex_thread() { touch "$state_root/archived"; }
-process_pending_thread_archives '{}'
-cat "$pending_archives_file"
-[[ ! -e $state_root/archived ]]
-''')
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('42\tfeature\thead\tTitle', result.stdout)
-
-    def test_post_delegation_review_mode_preserves_saved_boolean_settings(self):
-        result = self.run_shell(r'''
-merge_after_delegation_mode
-printf '0\n' >"$merge_after_delegation_file"
-merge_after_delegation_mode
-printf 'agent\n' >"$merge_after_delegation_file"
-merge_after_delegation_mode
-''')
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(result.stdout.splitlines(), ['1', '0', 'agent'])
-
-    def test_agent_decides_whether_another_review_is_worthwhile(self):
-        result = self.run_shell(r'''
-printf '1\n' >"$auto_merge_file"
-printf 'agent\n' >"$merge_after_delegation_file"
-auto_merge_instruction 42
-''')
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('decide whether another CodeRabbit review is worthwhile', result.stdout)
-        self.assertIn('leave the PR open for the queue', result.stdout)
-        self.assertIn('--merge-now 42', result.stdout)
-        self.assertIn('Never trigger the review yourself', result.stdout)
-        self.assertIn('last CodeRabbit findings', result.stdout)
-
-    def test_remote_delegation_accepts_agent_review_mode(self):
-        result = self.run_shell(r'''
-gh() { printf 'example/repo\n'; }
-main --repo example/repo --auto-merge-setting 1 squash 1 agent 0 --validate-repo
-merge_after_delegation_mode
-''')
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(result.stdout.splitlines()[-1], 'agent')
-
-    def test_agent_decision_defers_queue_until_task_is_idle(self):
-        result = self.run_shell(r'''
-printf '1\n' >"$auto_merge_file"
-printf 'agent\n' >"$merge_after_delegation_file"
-printf '42\n' >"$delegated_prs_file"
-agent_task_progress() { printf '%s\n' "$task_state"; }
-state=$(cat)
-task_state='Codex Running'
-load_stale_rows "$state" 1
-printf 'running=%s deferred=%s\n' "${#stale[@]}" "$deferred_review_count"
-task_state='Remote agent host unavailable (desktop)'
-agent_progress_cache=()
-load_stale_rows "$state" 1
-printf 'unavailable=%s deferred=%s\n' "${#stale[@]}" "$deferred_review_count"
-task_state='Remote agent status timed out (desktop)'
-agent_progress_cache=()
-load_stale_rows "$state" 1
-printf 'timeout=%s deferred=%s\n' "${#stale[@]}" "$deferred_review_count"
-task_state='Codex Idle'
-agent_progress_cache=()
-load_stale_rows "$state" 1
-printf 'idle=%s deferred=%s\n' "${#stale[@]}" "$deferred_review_count"
-''', {'data': {'repository': {'pullRequests': {'nodes': [self.pr(42)]}}}})
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('running=0 deferred=1', result.stdout)
-        self.assertIn('unavailable=0 deferred=1', result.stdout)
-        self.assertIn('timeout=0 deferred=1', result.stdout)
-        self.assertIn('idle=1 deferred=0', result.stdout)
-
-    def test_required_follow_up_review_waits_for_running_agent(self):
-        result = self.run_shell(r'''
-printf '1\n' >"$auto_merge_file"
-printf '0\n' >"$merge_after_delegation_file"
-printf '42\n' >"$delegated_prs_file"
-agent_task_progress() { printf '%s\n' "$task_state"; }
-state=$(cat)
-task_state='Codex Running'
-load_stale_rows "$state" 1
-printf 'running=%s deferred=%s\n' "${#stale[@]}" "$deferred_review_count"
-task_state='Codex Idle'
-agent_progress_cache=()
-load_stale_rows "$state" 1
-printf 'idle=%s deferred=%s\n' "${#stale[@]}" "$deferred_review_count"
-''', {'data': {'repository': {'pullRequests': {'nodes': [self.pr(42)]}}}})
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('running=0 deferred=1', result.stdout)
-        self.assertIn('idle=1 deferred=0', result.stdout)
-
-    def test_monitor_waits_for_agent_decision_instead_of_stopping(self):
-        result = self.run_shell(r'''
-claim_monitor() { :; }
-cleanup_monitor() { :; }
-monitor_snapshot() { printf '{}\n'; }
-route_all_unresolved_async() { :; }
-queue_approved_thread_archives() { :; }
-merge_approved_reviews() { :; }
-process_pending_thread_archives() { :; }
-shared_expiry() { echo 0; }
-load_stale_rows() { stale=(); deferred_review_count=1; }
-wait_on_empty_queue() { echo 'stopped too soon' >&2; exit 99; }
-sleep() { printf 'Waiting for agent decision: %s seconds\n' "$1"; exit 0; }
-main --repo example/repo
-''')
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('Waiting for agent decision: 30 seconds', result.stdout)
-
-    def test_required_follow_up_review_does_not_instruct_merge(self):
-        result = self.run_shell(r'''
-printf '1\n' >"$auto_merge_file"
-printf '0\n' >"$merge_after_delegation_file"
-auto_merge_instruction 42
-''')
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('Do not merge this PR', result.stdout)
-        self.assertNotIn('--merge-now', result.stdout)
-
-    def test_post_delegation_merge_instructs_agent(self):
-        result = self.run_shell(r'''
-printf '1\n' >"$auto_merge_file"
-printf '1\n' >"$merge_after_delegation_file"
-printf 'rebase\n' >"$merge_method_file"
-printf '1\n' >"$merge_admin_file"
-auto_merge_instruction
-''')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('--merge-now PR', result.stdout)
-        self.assertIn(' rebase 1 1 --local-agents', result.stdout)
-        self.assertIn('wait for CI', result.stdout)
-        self.assertIn('every review bot to finish', result.stdout)
-
-    def test_auto_merge_prompt_covers_other_bots_unresolved_threads(self):
-        result = self.run_shell(r'''
-printf '1\n' >"$auto_merge_file"
-render_delegation_prompt 42 Title thread-1
-auto_merge_instruction 42
-''')
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertNotIn('Ignore non-CodeRabbit feedback', result.stdout)
-        self.assertIn('including non-CodeRabbit bots', result.stdout)
-        self.assertIn('Before invoking the merge guard', result.stdout)
-
-    def test_post_delegation_merge_does_not_use_admin_by_default(self):
-        result = self.run_shell(r'''
-printf '1\n' >"$auto_merge_file"
-printf '1\n' >"$merge_after_delegation_file"
-auto_merge_instruction
-''')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertNotIn('--admin', result.stdout)
-
-
     def test_issue_comments_merge_every_page_into_one_array(self):
         result = self.run_shell(r'''
 gh() { echo '[[{"id":1}],[{"id":2}]]'; }
@@ -4863,7 +3092,7 @@ issue_comments 42 | jq -c 'map(.id)'
 
     def test_persistent_reasonless_skip_ends_completion_wait(self):
         result = self.run_shell(r'''
-poll_wait_background_actions() { :; }
+poll_github_quota() { :; }
 snapshot() { return 1; }
 review_skipped_polls=3
 gh() {
@@ -4883,7 +3112,7 @@ wait_for_review_completion 42 2026-10-27T11:04:04Z head Title
         for nodes in ([], [{'number': 42, 'headRefOid': 'newer'}]):
             with self.subTest(nodes=nodes):
                 result = self.run_shell(r'''
-poll_wait_background_actions() { :; }
+poll_github_quota() { :; }
 snapshot() { cat; }
 gh() { return 99; }
 sleep() { exit 97; }
@@ -4892,50 +3121,14 @@ wait_for_review_completion 42 2026-10-27T11:04:04Z head Title
 ''', {'data': {'repository': {'pullRequests': {'nodes': nodes}}}})
                 self.assertEqual(result.returncode, 5, result.stdout + result.stderr)
 
-    def test_fork_prs_are_never_merged_or_delegated(self):
-        fork = self.pr(1)
-        fork['isCrossRepository'] = True
-        fork['reviews']['nodes'] = [{'author': {'login': 'coderabbitai'}, 'state': 'APPROVED',
-                                     'commit': {'oid': 'head'}, 'body': 'Looks good'}]
-        own = json.loads(json.dumps(fork))
-        own['number'] = 2
-        own['isCrossRepository'] = False
-        setup = "printf '' >\"$excluded_authors_file\""
-        self.assertEqual(self.rows('approved_merge_rows "$(cat)"', [fork, own], setup), [2])
-        self.assertEqual(self.rows('reviewed_rows own', [fork, own], setup), [2])
-        self.assertEqual(self.rows('reviewed_rows', [fork, own], setup), [1, 2])
-        result = self.run_shell(r'''
-gh() {
-  if [[ $1 == pr && $2 == view ]]; then
-    echo '{"state":"OPEN","isCrossRepository":true,"headRefOid":"head","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","statusCheckRollup":[],"reviews":[]}'
-  else
-    printf 'UNSAFE MERGE: %s\n' "$*"
-  fi
-}
-merge_pr_now 1 head squash 0 1
-''')
-        self.assertNotEqual(result.returncode, 0)
-        self.assertNotIn('UNSAFE MERGE', result.stdout)
-
     def test_repository_casing_reuses_existing_state(self):
         result = self.run_shell(r'''
-touch "$state_root/Example__Repo-auto-merge"
+touch "$state_root/Example__Repo-ignore-drafts"
 configure_repo example/repo
 printf '%s %s %s\n' "$repo" "$owner" "$repo_key"
 ''')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.strip(), 'Example/Repo Example Example__Repo')
-
-    def test_routing_scan_lock_is_not_inherited_by_started_agents(self):
-        result = self.run_shell(r'''
-route_all_unresolved() { ls -l /proc/self/fd/ >"$state_root/fds"; }
-route_all_unresolved_async snapshot
-wait
-cat "$state_root/fds"
-''')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('/proc/', result.stdout)
-        self.assertNotIn('routing.lock', result.stdout)
 
 if __name__ == '__main__':
     unittest.main()

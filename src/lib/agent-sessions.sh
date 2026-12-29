@@ -5,7 +5,7 @@ matching_codex_session() {
   local head_sha=$2
   local repo_lower=${repo,,}
   local excluded_sessions
-  excluded_sessions=$(python3 "$script_dir/t3-delegate.py" --subagent-sessions 2>/dev/null) || return 1
+  excluded_sessions=$(python3 "$script_dir/t3-tasks.py" --subagent-sessions 2>/dev/null) || return 1
 
   # The rollout scan below can take longer than the remote status timeout once
   # many tasks exist. Use the recent task index first, checking each recorded
@@ -270,6 +270,105 @@ sys.exit(1)
 PY
 }
 
+codex_task_title() {
+  [[ -f $codex_state_db ]] || return 0
+  python3 - "$codex_state_db" "$1" <<'PY'
+import sqlite3
+import sys
+
+database, session_id = sys.argv[1:]
+with sqlite3.connect(f"file:{database}?mode=ro", uri=True) as connection:
+    row = connection.execute(
+        "SELECT COALESCE(NULLIF(name, ''), title) FROM threads WHERE id = ?", (session_id,)
+    ).fetchone()
+print(" ".join((row and row[0] or "").split()))
+PY
+}
+
+codex_session_file() {
+  local session_id=$1 path=''
+  if [[ -f $codex_state_db ]]; then
+    path=$(python3 - "$codex_state_db" "$session_id" <<'PY'
+import sqlite3
+import sys
+
+database, session_id = sys.argv[1:]
+with sqlite3.connect(f"file:{database}?mode=ro", uri=True) as connection:
+    row = connection.execute(
+        "SELECT rollout_path FROM threads WHERE id = ?", (session_id,)
+    ).fetchone()
+if row is not None and row[0]:
+    print(row[0])
+PY
+)
+    if [[ -n $path && -f $path ]]; then
+      printf '%s\n' "$path"
+      return 0
+    fi
+  fi
+  rg --files "$codex_sessions_root" 2>/dev/null |
+    rg "/rollout-.*-${session_id}[^/]*\\.jsonl$" |
+    xargs -r stat -c $'%Y\t%n' 2>/dev/null |
+    sort -nr |
+    head -n 1 |
+    cut -f2-
+}
+
+codex_session_state() {
+  local session_id=$1
+  local session_file state
+
+  # T3 migrations can detach the old native session. Its rollout no longer
+  # reflects the linked app thread, so prefer the owning server's run state.
+  if state=$(python3 "$script_dir/t3-tasks.py" --state "$session_id" 2>/dev/null); then
+    case $state in
+      idle | running) printf '%s\n' "$state"; return 0 ;;
+    esac
+  fi
+
+  if ! session_file=$(codex_session_file "$session_id") || \
+    [[ -z $session_file ]]; then
+    printf 'unknown\n'
+    return 0
+  fi
+  if ! state=$(jq -R -s -r '
+    reduce (
+      split("\n")[]
+      | fromjson?
+      | select(
+          .type == "event_msg"
+          and (
+            .payload.type == "task_started"
+            or .payload.type == "task_complete"
+            or .payload.type == "turn_aborted"
+          )
+        )
+    ) as $event (
+      {};
+      if $event.payload.type == "task_started" then
+        .[$event.payload.turn_id] = true
+      else
+        del(.[$event.payload.turn_id])
+      end
+    )
+    | if length > 0 then "running" else "idle" end
+  ' "$session_file" 2>/dev/null); then
+    printf 'unknown\n'
+    return 0
+  fi
+  case $state in
+    idle | running) printf '%s\n' "$state" ;;
+    *) printf 'unknown\n' ;;
+  esac
+}
+
+# True when the branch's current task belongs to Claude, so that an older Codex
+# session on the same branch is not shown instead.
+agent_prefers_claude() {
+  [[ $(python3 "$script_dir/t3-tasks.py" --owner "$repo" "$1" 2>/dev/null) == claudeAgent ||
+    $(python3 "$script_dir/claude-owner.py" "$repo" "$1" 2>/dev/null) == claude ]]
+}
+
 claude_agents_json() {
   if [[ -z $_claude_agents_json ]]; then
     if ! _claude_agents_json=$(claude agents --json 2>/dev/null); then
@@ -283,7 +382,7 @@ claude_agents_json() {
 matching_claude_session() {
   [[ -d $claude_projects_root ]] || return 1
   local excluded_sessions
-  excluded_sessions=$(python3 "$script_dir/t3-delegate.py" --subagent-sessions --provider claudeAgent 2>/dev/null) || return 1
+  excluded_sessions=$(python3 "$script_dir/t3-tasks.py" --subagent-sessions --provider claudeAgent 2>/dev/null) || return 1
   # A shell/jq/git pipeline per transcript exceeded the SSH status budget.
   # Parse history in one process and inspect each worktree only once.
   local output status=0
@@ -384,7 +483,7 @@ claude_session_state() {
   local session_file=${2:-}
   local last_op last_stop pending mtime now age state
 
-  if state=$(python3 "$script_dir/t3-delegate.py" --state "$session_id" --provider claudeAgent 2>/dev/null); then
+  if state=$(python3 "$script_dir/t3-tasks.py" --state "$session_id" --provider claudeAgent 2>/dev/null); then
     case $state in
       idle | running) printf '%s\n' "$state"; return 0 ;;
     esac

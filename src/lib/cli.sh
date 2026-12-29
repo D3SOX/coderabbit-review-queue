@@ -2,7 +2,7 @@
 
 show_status() {
   local snapshot_max_age=${1:-10}
-  local state expiry now row pr branch_name head_sha title count task_progress review_mode key
+  local state expiry now row pr branch_name head_sha title count task_progress key
   local completed_pr completed_head completed_title result
   local finished=''
   local -a active=()
@@ -15,15 +15,12 @@ show_status() {
   local -A unresolved_prs=()
   local -A finished_prs=()
   local -A queued_prs=()
-  local -A approved_prs=()
-  local -A unresolved_counts=()
   local -A check_summaries=()
 
   status_quota_available || return $?
   state=$(snapshot "$snapshot_max_age")
-  review_mode=$(merge_after_delegation_mode)
   _claude_agents_json=''
-  load_stale_rows "$state" 1
+  load_stale_rows "$state"
   for row in "${queue_rows[@]}"; do
     IFS=$'\t' read -r pr _ <<<"$row"
     queued_prs[$pr]=1
@@ -53,7 +50,6 @@ show_status() {
   while IFS=$'\t' read -r pr title; do
     [[ -n ${pr:-} ]] || continue
     approved+=("$pr"$'\t'"$title")
-    approved_prs[$pr]=1
   done < <(approved_review_rows "$state")
 
   while IFS=$'\t' read -r pr branch_name head_sha title; do
@@ -62,7 +58,6 @@ show_status() {
       unresolved_coderabbit_rows "$pr" |
         awk 'NF { count++ } END { print count + 0 }'
     )
-    unresolved_counts[$pr]=$count
     if (( count > 0 )); then
       unresolved_prs[$pr]=1
       finished_prs[$pr]=1
@@ -73,47 +68,6 @@ show_status() {
     fi
   done < <(reviewed_rows <<<"$state")
 
-  if [[ -f $delegated_prs_file ]]; then
-    while IFS= read -r pr; do
-      [[ $pr =~ ^[0-9]+$ && -z ${finished_prs[$pr]:-} ]] || continue
-      row=$(jq -r --argjson pr "$pr" '
-        .data.repository.pullRequests.nodes[]
-        | select(.number == $pr)
-        | [.headRefName, .headRefOid, .title]
-        | @tsv
-      ' <<<"$state")
-      [[ -n $row ]] || continue
-      [[ -z ${active_prs[$pr]:-} ]] || continue
-      IFS=$'\t' read -r branch_name head_sha title <<<"$row"
-      count=${unresolved_counts[$pr]:-}
-      [[ -n $count ]] || count=$(unresolved_coderabbit_rows "$pr" |
-        awk 'NF { count++ } END { print count + 0 }')
-      # In agent-decision mode, an idle task with a still-unreviewed head
-      # means the monitor can request another review. Show the same queue
-      # decision in the UI instead of pinning its old delegation below.
-      if (( count == 0 )) && auto_merge_enabled && \
-        [[ $review_mode == agent || $review_mode == 0 ]] && \
-        [[ -n ${queued_prs[$pr]:-} ]]; then
-        continue
-      fi
-      # A delegated review remains completed for this PR even after the agent
-      # pushes a new head and becomes idle. Otherwise the new head looks like
-      # an unreviewed PR and is incorrectly put back into the review queue.
-      unresolved_prs[$pr]=1
-      finished_prs[$pr]=1
-      if (( count > 0 )); then
-        result="$count unresolved"
-      elif [[ -n ${approved_prs[$pr]:-} ]]; then
-        result=Approved
-      else
-        result=resolved
-      fi
-      lookups+=("$pr"$'\t'"$branch_name"$'\t'"$head_sha")
-      with_task+=("$pr:$head_sha"$'\t'"$result"$'\t'"$title")
-    done <"$delegated_prs_file"
-  fi
-
-  # PRs approved without delegation still have agent tasks.
   for row in "${approved[@]}"; do
     IFS=$'\t' read -r pr title <<<"$row"
     [[ -z ${unresolved_prs[$pr]:-} ]] || continue
@@ -133,13 +87,6 @@ show_status() {
   for row in "${with_task[@]}"; do
     IFS=$'\t' read -r key result title <<<"$row"
     task_progress=${agent_progress_cache[$key]:-—}
-    if [[ $result == resolved ]]; then
-      case $task_progress in
-        *Running*) result='Feedback resolved; agent running' ;;
-        *Idle*) result='Agent completed review' ;;
-        *) result='Feedback resolved; agent status unknown' ;;
-      esac
-    fi
     add_finished "${key%%:*}" "$title" "$result" "$task_progress"
   done
 
@@ -318,42 +265,6 @@ show_gui() {
   python3 "$gui_script"
 }
 
-delegate_pr_now() {
-  local requested_pr found failed=0
-  local state pr branch_name head_sha title
-
-  state=$(snapshot 0)
-  for requested_pr in "$@"; do
-    found=0
-    while IFS=$'\t' read -r pr branch_name head_sha title; do
-      [[ $pr == "$requested_pr" ]] || continue
-      found=1
-      force_delegation=1
-      if ! route_unresolved_review "$pr" "$branch_name" "$head_sha" "$title"; then
-        failed=1
-      fi
-      break
-    done < <(reviewed_rows own <<<"$state")
-
-    if (( ! found )); then
-      printf 'PR #%s is not an eligible open pull request.\n' "$requested_pr" >&2
-      failed=1
-    fi
-  done
-  return "$failed"
-}
-
-delegate_all_now() {
-  local state pr branch_name head_sha title failed=0
-  state=$(snapshot 0)
-  force_delegation=1
-  while IFS=$'\t' read -r pr branch_name head_sha title; do
-    [[ -n ${pr:-} ]] || continue
-    route_unresolved_review "$pr" "$branch_name" "$head_sha" "$title" || failed=1
-  done < <(reviewed_rows own <<<"$state")
-  return "$failed"
-}
-
 validate_repo() {
   local canonical
   if ! canonical=$(gh repo view "$repo" --json nameWithOwner --jq .nameWithOwner 2>/dev/null); then
@@ -387,14 +298,11 @@ set_cloexec() {
   ensure_fdflags && fdflags -s +cloexec "$fd"
 }
 
-# Background workers must not keep the monitor's or another scan's lock alive.
+# Background workers must not keep the monitor's lock alive.
 close_inherited_locks() {
-  local name
-  for name in monitor_lock_fd routing_scan_fd approval_scan_fd archive_scan_fd; do
-    [[ -n ${!name:-} ]] || continue
-    eval "exec ${!name}>&-"
-    printf -v "$name" ''
-  done
+  [[ -n $monitor_lock_fd ]] || return 0
+  exec {monitor_lock_fd}>&-
+  monitor_lock_fd=''
 }
 
 monitor_pid_alive() {

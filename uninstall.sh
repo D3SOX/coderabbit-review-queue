@@ -27,9 +27,8 @@ rm -f \
   "$lib_dir/coderabbit-review-queue-web.py" \
   "$systemd_user_dir/coderabbit-review-queue-web.service" \
   "$systemd_user_dir/coderabbit-review-queue-monitors.service" \
-  "$lib_dir/t3-delegate.py" \
-  "$lib_dir/codex-steer.py" \
-  "$lib_dir/claude-steer.py" \
+  "$lib_dir/t3-tasks.py" \
+  "$lib_dir/claude-owner.py" \
   "$lib_dir/coderabbit-logomark.svg" \
   "$lib_dir/coderabbit-logomark-16.png" \
   "$lib_dir/coderabbit-logomark-22.png" \

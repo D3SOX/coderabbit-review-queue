@@ -2,18 +2,14 @@
 
 # Settings that follow the monitor to its host. The GUI pushes them on change.
 monitor_setting_suffixes=(
-  agent-host archive-after-merge auto-delegate auto-merge delegation-prompt-mode
-  delegation-prompt-template delete-branch excluded-authors excluded-branches
-  excluded-titles ignore-drafts merge-admin merge-after-approval merge-after-delegation
-  merge-method new-items-at-top notifications notify-sound notify-sound-path notify-sound-volume
-  requeued-items-at-top resolve-merge-conflicts steer-running-agents stop-when-empty
-  wait-for-other-bots
+  agent-host excluded-authors excluded-branches excluded-titles ignore-drafts
+  new-items-at-top notifications notify-sound notify-sound-path notify-sound-volume
+  requeued-items-at-top stop-when-empty wait-for-other-bots
 )
 # Queue progress that moves with the monitor.
 monitor_runtime_suffixes=(
-  archived-heads.tsv delegated-prs.txt order.txt pending-archives.tsv quota-expiry.txt
-  requeued-heads.tsv review-completion.tsv review-history.tsv review-requests.tsv
-  routed-threads.txt
+  order.txt quota-expiry.txt requeued-heads.tsv review-completion.tsv review-history.tsv
+  review-requests.tsv
 )
 # Files the GUI mirrors from a remote monitor to show its live state.
 monitor_mirror_suffixes=(monitor-state.tsv order.txt review-completion.tsv review-requests.tsv)
@@ -513,7 +509,7 @@ rename_repo() {
       fi
     done
   )
-  rm -f -- "$monitor_pid_file" "$monitor_lock_file" "$runtime_root/coderabbit-review-queue-$old_key-routing.lock"
+  rm -f -- "$monitor_pid_file" "$monitor_lock_file"
   local old=$repo
   configure_repo "$new"
   if (( was_running )); then

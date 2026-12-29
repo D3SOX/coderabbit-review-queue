@@ -1,23 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-route_all_unresolved_async() {
-  local state=$1
-  (
-    trap - EXIT
-    close_inherited_locks
-    exec {routing_scan_fd}>"$runtime_root/coderabbit-review-queue-$repo_key-routing.lock"
-    flock -n "$routing_scan_fd" || exit 0
-    # Detached agent turns must not keep blocking later scans.
-    set_cloexec "$routing_scan_fd" || true
-    route_all_unresolved "$state"
-  ) &
-}
-
 codex_task_progress() {
   local branch_name=$1
   local head_sha=$2
-  local match session_id session_cwd session_file state message metadata task_title
-  local task_model task_effort t3_title
+  local match session_id session_cwd session_file state message task_title
 
   if ! match=$(matching_codex_session "$branch_name" "$head_sha"); then
     printf 'No matching task\n'
@@ -66,14 +52,8 @@ message = re.sub(r'[\r\n\t]+', ' ', message)
 print(message[:177] + '...' if len(message) > 180 else message)
 PY
   )
-  metadata=$(codex_thread_metadata "$session_id" 2>/dev/null || true)
-  IFS=$'\t' read -r task_title task_model task_effort <<<"$metadata"
-  t3_title=$(python3 "$script_dir/t3-delegate.py" --title "$session_id" 2>/dev/null || true)
-  [[ -z $t3_title ]] || task_title=$t3_title
-  if [[ $state == Running ]] &&
-    codex_can_steer "$session_id"; then
-    state='Running (steerable)'
-  fi
+  task_title=$(python3 "$script_dir/t3-tasks.py" --title "$session_id" 2>/dev/null || true)
+  [[ -n $task_title ]] || task_title=$(codex_task_title "$session_id" 2>/dev/null || true)
   [[ -n $task_title ]] || task_title='—'
   printf '%s\t%s\t%s\n' "$state" "$task_title" "$message"
 }
@@ -121,78 +101,43 @@ claude_task_progress() {
       }'
   )
 
-  task_title=$(python3 "$script_dir/t3-delegate.py" --title "$session_id" --provider claudeAgent 2>/dev/null || true)
+  task_title=$(python3 "$script_dir/t3-tasks.py" --title "$session_id" --provider claudeAgent 2>/dev/null || true)
   [[ -n $task_title ]] || task_title='—'
-  if [[ $state == Running ]] && claude_can_steer "$session_id"; then
-    state='Running (steerable)'
-  fi
   printf '%s\t%s\t%s\n' "$state" "$task_title" "$message"
 }
 
 local_agent_task_progress() {
   local branch_name=$1
   local head_sha=$2
-  local codex_out claude_out mode
-  mode=${agent_mode_override:-$(auto_delegation_mode)}
+  local codex_out='No matching task' claude_out
 
-  if [[ $mode == auto || $mode == disabled ]]; then
-    if agent_prefers_claude "$branch_name"; then
-      mode=claude
-    fi
-  fi
-
-  if [[ $mode == claude ]]; then
-    claude_out=$(claude_task_progress "$branch_name" "$head_sha")
-    if [[ $claude_out == 'No matching task' ]]; then
-      printf '%s\n' "$claude_out"
-    else
-      printf 'Claude %s\n' "$claude_out"
-    fi
-    return 0
-  fi
-
-  codex_out=$(codex_task_progress "$branch_name" "$head_sha")
-  if [[ $codex_out == Running* ]]; then
-    printf 'Codex %s\n' "$codex_out"
-    return 0
-  fi
-  if [[ $mode == codex ]]; then
-    if [[ $codex_out == 'No matching task' ]]; then
-      printf '%s\n' "$codex_out"
-    else
+  if ! agent_prefers_claude "$branch_name"; then
+    codex_out=$(codex_task_progress "$branch_name" "$head_sha")
+    if [[ $codex_out == Running* ]]; then
       printf 'Codex %s\n' "$codex_out"
+      return 0
     fi
-    return 0
   fi
   claude_out=$(claude_task_progress "$branch_name" "$head_sha")
-  if [[ $claude_out == Running* ]]; then
-    printf 'Claude %s\n' "$claude_out"
-    return 0
-  fi
-  if [[ $codex_out != 'No matching task' ]]; then
+  if [[ $claude_out == Running* || $codex_out == 'No matching task' ]]; then
+    [[ $claude_out == 'No matching task' ]] || claude_out="Claude $claude_out"
+    printf '%s\n' "$claude_out"
+  else
     printf 'Codex %s\n' "$codex_out"
-    return 0
   fi
-  if [[ $claude_out != 'No matching task' ]]; then
-    printf 'Claude %s\n' "$claude_out"
-    return 0
-  fi
-  printf 'No matching task\n'
 }
 
 agent_task_progress() {
-  local branch_name=$1 head_sha=$2 host output mode
+  local branch_name=$1 head_sha=$2 host output
   host=$(agent_host 2>/dev/null || true)
   if [[ -z $host ]]; then
     local_agent_task_progress "$branch_name" "$head_sha"
     return
   fi
-  mode=${agent_mode_override:-$(auto_delegation_mode)}
-  [[ $mode != disabled ]] || mode=auto
   # A high-latency link spends seconds on the SSH handshake alone, and
-  # approved PRs look up their tasks in parallel on the agent host.
-  if output=$(remote_command_timeout=45 remote_agent_command \
-    --task-progress "$branch_name" "$head_sha" --agent-mode "$mode" 2>/dev/null); then
+  # finished PRs look up their tasks in parallel on the agent host.
+  if output=$(remote_command_timeout=45 ssh_queue_command "$host" \
+    --task-progress "$branch_name" "$head_sha" 2>/dev/null); then
     printf '%s\n' "$output"
   else
     case $? in
