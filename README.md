@@ -162,10 +162,10 @@ Repository discovery uses GitHub App installation information visible to the
 authenticated account and leaves out archived repositories. An
 `OWNER/REPOSITORY` value can also be entered manually.
 
-The finished-reviews table shows the matching Codex or Claude task of each PR
-with open feedback or an approval. The **Agent host** dialog lists hosts from
-`~/.ssh/config`, or you can leave it on Local. The queue looks up tasks on that
-host. It only reads them: it never messages an agent or merges a PR.
+The finished-reviews table shows the matching Codex or Claude task of each PR.
+The **Agent host** dialog lists hosts from `~/.ssh/config`, or you can leave it
+on Local. The queue looks up tasks on that host. It only reads them: it never
+messages an agent or merges a PR.
 
 **Move monitor…** runs a repository's monitor on another device from
 `~/.ssh/config`, or brings it back. The queue must be installed there. Moving

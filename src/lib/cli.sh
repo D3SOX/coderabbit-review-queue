@@ -8,7 +8,7 @@ show_status() {
   local -a active=()
   local -a approved=()
   local -a clean=()
-  # "PR:head<TAB>result<TAB>title" of finished PRs that have an agent task.
+  # "PR:head<TAB>result<TAB>title" of finished PRs.
   local -a with_task=()
   local -a lookups=()
   local -A active_prs=()
@@ -64,7 +64,7 @@ show_status() {
       lookups+=("$pr"$'\t'"$branch_name"$'\t'"$head_sha")
       with_task+=("$pr:$head_sha"$'\t'"$count unresolved"$'\t'"$title")
     else
-      clean+=("$pr"$'\t'"$title")
+      clean+=("$pr"$'\t'"$branch_name"$'\t'"$head_sha"$'\t'"$title")
     fi
   done < <(reviewed_rows <<<"$state")
 
@@ -83,20 +83,13 @@ show_status() {
     with_task+=("$pr:$head_sha"$'\t'Approved$'\t'"$title")
   done
 
-  (( ${#lookups[@]} == 0 )) || cache_agent_progress < <(printf '%s\n' "${lookups[@]}")
-  for row in "${with_task[@]}"; do
-    IFS=$'\t' read -r key result title <<<"$row"
-    task_progress=${agent_progress_cache[$key]:-—}
-    add_finished "${key%%:*}" "$title" "$result" "$task_progress"
-  done
-
-  # CodeRabbit does not approve every clean review. Those PRs skip the slow
-  # agent task lookup, as nothing is left for the agent to do.
+  # CodeRabbit does not approve every clean review.
   for row in "${clean[@]}"; do
-    IFS=$'\t' read -r pr title <<<"$row"
+    IFS=$'\t' read -r pr branch_name head_sha title <<<"$row"
     [[ -z ${finished_prs[$pr]:-} ]] || continue
     finished_prs[$pr]=1
-    add_finished "$pr" "$title" 'Reviewed; no open feedback' —
+    lookups+=("$pr"$'\t'"$branch_name"$'\t'"$head_sha")
+    with_task+=("$pr:$head_sha"$'\t''Reviewed; no open feedback'$'\t'"$title")
   done
 
   # The review finished, but the snapshot does not show it yet.
@@ -105,15 +98,22 @@ show_status() {
       <"$review_completion_file"
     if [[ $completed_pr =~ ^[0-9]+$ ]] && \
       [[ -z ${finished_prs[$completed_pr]:-} ]] && \
-      jq -e --argjson pr "$completed_pr" --arg head "$completed_head" '
-        any(.data.repository.pullRequests.nodes[];
-          .number == $pr and .headRefOid == $head)
-      ' <<<"$state" >/dev/null; then
+      branch_name=$(jq -er --argjson pr "$completed_pr" --arg head "$completed_head" '
+        .data.repository.pullRequests.nodes[]
+        | select(.number == $pr and .headRefOid == $head) | .headRefName
+      ' <<<"$state"); then
       unresolved_prs[$completed_pr]=1
-      add_finished "$completed_pr" "$completed_title" \
-        'Review completed; syncing details' —
+      lookups+=("$completed_pr"$'\t'"$branch_name"$'\t'"$completed_head")
+      with_task+=("$completed_pr:$completed_head"$'\t''Review completed; syncing details'$'\t'"$completed_title")
     fi
   fi
+
+  (( ${#lookups[@]} == 0 )) || cache_agent_progress < <(printf '%s\n' "${lookups[@]}")
+  for row in "${with_task[@]}"; do
+    IFS=$'\t' read -r key result title <<<"$row"
+    task_progress=${agent_progress_cache[$key]:-—}
+    add_finished "${key%%:*}" "$title" "$result" "$task_progress"
+  done
 
   # Rebuild queue without unresolved PRs for display. load_stale_rows already
   # excludes them for the monitor; keep the same rule visible in --status.

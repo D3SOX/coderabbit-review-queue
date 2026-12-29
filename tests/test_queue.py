@@ -2046,13 +2046,15 @@ codex_task_progress branch head
         result = self.run_shell(r'''
 status_quota_available() { :; }
 snapshot() { cat; }
+agent_task_progress() { printf 'Claude Running\tTask for %s\tFixing\n' "$*"; }
 write_review_completion 1535 head 'Finished PR'
 show_status 0
 ''', {'data': {'repository': {'pullRequests': {'nodes': [pr]}}}})
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertNotIn('Active reviews:', result.stdout)
         self.assertIn('Finished CodeRabbit reviews:\n  #1535 Finished PR', result.stdout)
-        self.assertIn('Review completed; syncing details', result.stdout)
+        self.assertRegex(result.stdout, r'    Result: Review completed; syncing details\n'
+                                        r'(    Checks: .*\n)?    Agent task: Claude Running\tTask for branch-1535 head\tFixing')
 
     def test_reviews_without_approval_or_open_feedback_are_finished(self):
         prs = [self.pr(number, description='Review completed') for number in (257, 238)]
@@ -2060,6 +2062,7 @@ show_status 0
 status_quota_available() { :; }
 snapshot() { cat; }
 unresolved_coderabbit_rows() { :; }
+agent_task_progress() { printf 'Claude Running\tTask for %s\tFixing\n' "$*"; }
 write_review_completion 257 head 'Finished PR'
 show_status 0
 ''', {'data': {'repository': {'pullRequests': {'nodes': prs}}}})
@@ -2067,7 +2070,7 @@ show_status 0
         self.assertNotIn('syncing details', result.stdout)
         for number in (257, 238):
             self.assertRegex(result.stdout, rf'  #{number} .*\n    Result: Reviewed; no open feedback\n'
-                                            r'(    Checks: .*\n)?    Agent task: —')
+                                            rf'(    Checks: .*\n)?    Agent task: Claude Running\tTask for branch-{number} head\tFixing')
 
     def test_validate_repo_rejects_missing_repository(self):
         result = self.run_shell(r'''
