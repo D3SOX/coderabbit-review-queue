@@ -13,16 +13,20 @@ matching_codex_session() {
   if [[ -f $codex_state_db ]]; then
     local indexed_match
     indexed_match=$(python3 - "$codex_state_db" "$repo_lower" "$branch_name" "$head_sha" "$excluded_sessions" <<'PY'
+import json
+import os
 import sqlite3
 import subprocess
 import sys
-import json
 
 database, repo, branch, head, excluded = sys.argv[1:]
 excluded = set(json.loads(excluded))
 git_results = {}
 
 def git(cwd, *args):
+    # Most recorded worktrees are gone; do not start git for each of them.
+    if not os.path.isdir(cwd):
+        return ''
     key = (cwd, args)
     if key not in git_results:
         try:
@@ -114,37 +118,21 @@ PY
   # and git pipeline per rollout took most of the remote status budget once
   # hundreds of tasks existed.
   local output status=0
-  output=$(python3 - "$codex_sessions_root" "$repo_lower" "$branch_name" "$head_sha" "$excluded_sessions" <<'PY'
+  output=$(PYTHONPATH="$script_dir" python3 - "$codex_sessions_root" "$repo_lower" "$branch_name" "$head_sha" "$excluded_sessions" <<'PY'
 import json
 import subprocess
 import sys
 
+from git_worktrees import Worktrees
+
 root, repo, branch, head, excluded = sys.argv[1:]
 excluded = set(json.loads(excluded))
 originators = {'Codex Desktop', 't3code_desktop', 'T3 Code', 'codex-tui', 'codex_exec'}
-worktrees = {}
+worktrees = Worktrees(repo)
 
 
 def origin_matches(url):
     return url.lower().endswith((f'github.com:{repo}.git', f'github.com/{repo}.git', f'github.com/{repo}'))
-
-
-def git(cwd, *args):
-    try:
-        result = subprocess.run(['git', '-C', cwd, *args], capture_output=True, text=True, timeout=3)
-    except (OSError, subprocess.SubprocessError):
-        return ''
-    return result.stdout.strip() if result.returncode == 0 else ''
-
-
-def worktree(cwd):
-    """The live (branch, head) of a checkout of this repository, else None."""
-    if cwd not in worktrees:
-        worktrees[cwd] = (
-            (git(cwd, 'branch', '--show-current'), git(cwd, 'rev-parse', 'HEAD'))
-            if origin_matches(git(cwd, 'remote', 'get-url', 'origin')) else None
-        )
-    return worktrees[cwd]
 
 
 def rg(*args):
@@ -193,10 +181,10 @@ for path in files:
         record('metadata_branch', cwd, timestamp, session)
     if git_meta.get('commit_hash') == head:
         record('metadata_head', cwd, timestamp, session)
-    if worktree(cwd) is None:
+    if worktrees.current(cwd) is None:
         continue
     for checkout in [cwd, *sorted(event_cwds.get(path, set()) - {cwd})]:
-        current = worktree(checkout)
+        current = worktrees.current(checkout)
         if current and timestamp > checkouts.get(checkout, ('',))[0]:
             checkouts[checkout] = (timestamp, session)
         if current and current[0] == branch:
@@ -237,6 +225,7 @@ finish_session_match() {
 reflog_matching_session() {
   [[ -n $3 ]] || return 1
   python3 - "$@" <<'PY'
+from concurrent.futures import ThreadPoolExecutor
 import re
 import subprocess
 import sys
@@ -244,14 +233,19 @@ import sys
 branch, head, candidates = sys.argv[1:]
 moves = re.compile(r'checkout: moving from (\S+) to (\S+)$|returning to refs/heads/(\S+)$')
 latest = {}
-for line in candidates.splitlines():
-    session, _, cwd = line.partition('\t')
+
+def reflog(cwd):
     try:
-        log = subprocess.run(['git', '-C', cwd, 'log', '-g', '-n', '1000', '--date=unix',
-                              '--format=%H%x09%gd%x09%gs', 'HEAD'],
-                             capture_output=True, text=True, timeout=3).stdout
+        return subprocess.run(['git', '-C', cwd, 'log', '-g', '-n', '1000', '--date=unix',
+                               '--format=%H%x09%gd%x09%gs', 'HEAD'],
+                              capture_output=True, text=True, timeout=3).stdout
     except (OSError, subprocess.SubprocessError):
-        continue
+        return ''
+
+sessions = [line.partition('\t')[::2] for line in candidates.splitlines()]
+with ThreadPoolExecutor(8) as pool:
+    logs = list(pool.map(reflog, [cwd for _session, cwd in sessions]))
+for (session, cwd), log in zip(sessions, logs):
     for entry in log.splitlines():
         sha, selector, subject = (entry.split('\t', 2) + ['', ''])[:3]
         move = moves.search(subject)
@@ -386,27 +380,18 @@ matching_claude_session() {
   # A shell/jq/git pipeline per transcript exceeded the SSH status budget.
   # Parse history in one process and inspect each worktree only once.
   local output status=0
-  output=$(python3 - "$claude_projects_root" "$repo" "$1" "$2" "$excluded_sessions" <<'PY'
+  output=$(PYTHONPATH="$script_dir" python3 - "$claude_projects_root" "$repo" "$1" "$2" "$excluded_sessions" <<'PY'
 import json
 from pathlib import Path
-import re
-import subprocess
 import sys
+
+from git_worktrees import Worktrees
 
 projects, repo, branch, head, excluded = sys.argv[1:]
 excluded = set(json.loads(excluded))
-repo = repo.lower()
-worktrees = {}
+worktrees = Worktrees(repo)
 matches = [{}, {}, {}]
 checkouts = {}
-
-def git(cwd, *args):
-    try:
-        result = subprocess.run(['git', '-C', cwd, *args], capture_output=True,
-                                text=True, timeout=3)
-        return result.stdout.strip() if result.returncode == 0 else ''
-    except (OSError, subprocess.SubprocessError):
-        return ''
 
 for file in Path(projects).glob('*/*.jsonl'):
     entry = None
@@ -430,14 +415,7 @@ for file in Path(projects).glob('*/*.jsonl'):
     cwd, session = entry['cwd'], entry['sessionId']
     if not isinstance(cwd, str) or not isinstance(session, str):
         continue
-    if cwd not in worktrees:
-        origin = git(cwd, 'remote', 'get-url', 'origin')
-        repository = re.search(r'github\.com[:/]([^/\s]+/[^/\s]+?)(?:\.git)?/?$', origin, re.I)
-        worktrees[cwd] = (
-            (git(cwd, 'branch', '--show-current'), git(cwd, 'rev-parse', 'HEAD'))
-            if repository and repository.group(1).lower() == repo else None
-        )
-    current = worktrees[cwd]
+    current = worktrees.current(cwd)
     if current is None:
         continue
     timestamp = entry.get('timestamp') or '1970-01-01T00:00:00.000Z'

@@ -198,7 +198,8 @@ stub.write_text('#!/usr/bin/env bash\nprintf "call\\n" >>"$GIT_CALLS"\nexec "$RE
 stub.chmod(0o755)
 for i in range(30):
     (pathlib.Path(project) / f'session-{i}.jsonl').write_text(json.dumps({
-        'sessionId': f'session-{i}', 'cwd': cwd, 'gitBranch': 'target-branch',
+        # Every other worktree is gone.
+        'sessionId': f'session-{i}', 'cwd': cwd if i % 2 else f'{cwd}-gone-{i}', 'gitBranch': 'target-branch',
         'timestamp': f'2026-10-21T12:{i:02d}:00Z',
     }, separators=(',', ':')) + '\n')
 PY

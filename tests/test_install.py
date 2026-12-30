@@ -30,7 +30,8 @@ class InstalledIconTests(unittest.TestCase):
                              'queue_gui_common.py', 'queue_gui_settings.py',
                              'queue_gui_status.py', 'queue_gui_tray.py', 'lib/queue-state.sh', 'lib/coderabbit-checks.jq',
                              't3-tasks.py', 'claude-owner.py', 'coderabbit-logomark.svg',
-                             'coderabbit-review-queue-web.py', 'queue_gui_icons.py', 'queue_icon_detection.py'):
+                             'coderabbit-review-queue-web.py', 'queue_gui_icons.py', 'queue_icon_detection.py',
+                             'git_worktrees.py'):
                 with self.subTest(runtime_file=filename):
                     self.assertTrue((app_dir / filename).is_file())
             self.assertTrue(unit.is_file())
