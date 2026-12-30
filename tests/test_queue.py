@@ -2357,6 +2357,39 @@ ls "$state_root" | grep -c task-progress || true
         )
         self.assertEqual(result.stdout.splitlines()[-1], '0')
 
+    def test_review_threads_of_all_prs_are_checked_at_once(self):
+        # One request takes over half a second on a small monitor host.
+        prs = [self.pr(number, head=f'head-{number}') for number in (1, 2, 3)]
+        result = self.run_shell(r'''
+echo 1 >"$wait_for_other_bots_file"
+other_bot_activity() { printf '%s\t-\tkey\n' 1 2 3; }
+stale_rows() { printf '%s\tupdated\tbranch\thead\ttitle\t-\n' 1 2 3; }
+gh() {
+  local pr attempt
+  [[ $* =~ number=([0-9]+) ]] && pr=${BASH_REMATCH[1]}
+  : >"$state_root/started-$pr"
+  for attempt in {1..50}; do
+    [[ -e $state_root/started-1 && -e $state_root/started-2 && -e $state_root/started-3 ]] && break
+    sleep 0.1
+  done
+  # Checked alone, or a failed request.
+  (( attempt < 50 && pr != 3 )) || return 1
+  jq -n --argjson pr "$pr" '{data: {repository: {pullRequest: {reviewThreads: {nodes: [
+    {isResolved: ($pr == 1), comments: {nodes: [{author: {login: "bot"}}]},
+     latest: {nodes: [{author: {__typename: "Bot"}}]}}]}}}}}'
+}
+load_stale_rows "$(cat)"
+for pr in 1 2 3; do printf '%s=%s\n' "$pr" "${held_reasons[$pr]:-}"; done
+cut -f1,4 "$other_review_threads_file" | sort
+''', {'data': {'repository': {'pullRequests': {'nodes': prs}}}})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        first, second, third, *cached = result.stdout.splitlines()
+        self.assertEqual(first, '1=')
+        self.assertRegex(second, r'^2=.*bot')
+        self.assertEqual(third, '3=Could not check other review threads')
+        # Checks that run at once must not drop each other's cached result.
+        self.assertEqual(cached, ['1\t0', '2\t1'])
+
     def test_agent_tasks_of_all_finished_reviews_are_looked_up_at_once(self):
         # One lookup can take 45 seconds; in sequence they exceeded the web page's limit.
         result = self.run_shell(r'''

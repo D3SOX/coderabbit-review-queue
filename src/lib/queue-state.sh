@@ -374,7 +374,7 @@ other_bot_activity() {
 # an unresolved one for a minute so resolving threads releases the PR soon.
 # Answered threads end with a person's reply and only wait to be resolved.
 other_review_threads() {
-  local pr=$1 key=$2 now cached count authors answered page temporary threads
+  local pr=$1 key=$2 now cached count authors answered page temporary threads lock_fd
   now=$(date -u +%s)
   if [[ -f $other_review_threads_file ]] && cached=$(awk -F '\t' \
     -v pr="$pr" -v key="$key" -v now="$now" '
@@ -406,6 +406,8 @@ other_review_threads() {
       | [length, (map(.author) | unique | join(", ")), (map(select(.answered)) | length)]
       | @tsv
     ' <<<"$page") || return 1
+    exec {lock_fd}>"$other_review_threads_file.lock"
+    flock -x "$lock_fd"
     temporary=$(mktemp "$other_review_threads_file.XXXXXX")
     {
       [[ ! -f $other_review_threads_file ]] ||
@@ -413,6 +415,7 @@ other_review_threads() {
       printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$pr" "$key" "$now" "$count" "$authors" "$answered"
     } >"$temporary"
     mv "$temporary" "$other_review_threads_file"
+    exec {lock_fd}>&-
   fi
   (( count > 0 )) || return 0
   threads='threads'
@@ -702,7 +705,8 @@ load_stale_rows() {
   held_reasons=()
   reap_review_watchers
   local reason
-  local -A bot_activity=() bot_keys=()
+  local thread_fd
+  local -A bot_activity=() bot_keys=() thread_fds=()
   if wait_for_other_bots_enabled; then
     while IFS=$'\t' read -r pr reason row; do
       bot_activity[$pr]=$reason
@@ -721,14 +725,24 @@ load_stale_rows() {
     rows+=("$row")
   done < <(stale_rows <<<"$state")
 
+  # Each check can ask GitHub, so start them all before reading the first.
+  for row in "${rows[@]}"; do
+    pr=${row%%$'\t'*}
+    [[ ${bot_activity[$pr]:-} == - ]] || continue
+    exec {thread_fd}< <(other_review_threads "$pr" "${bot_keys[$pr]}" ||
+      printf 'Could not check other review threads')
+    thread_fds[$pr]=$thread_fd
+  done
+
   for row in "${rows[@]}"; do
     IFS=$'\t' read -r pr _updated_at _branch_name head_sha _title _limit_at <<<"$row"
     position_requeued_pr "$pr" "$head_sha"
     if [[ -n ${bot_activity[$pr]+set} ]]; then
       reason=${bot_activity[$pr]}
       if [[ $reason == - ]]; then
-        reason=$(other_review_threads "$pr" "${bot_keys[$pr]}") ||
-          reason='Could not check other review threads'
+        thread_fd=${thread_fds[$pr]}
+        reason=$(cat <&"$thread_fd")
+        exec {thread_fd}<&-
       fi
       if [[ -n $reason ]]; then
         held_reasons[$pr]=$reason

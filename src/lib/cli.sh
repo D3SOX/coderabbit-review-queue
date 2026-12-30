@@ -11,6 +11,9 @@ show_status() {
   # "PR:head<TAB>result<TAB>title" of finished PRs.
   local -a with_task=()
   local -a lookups=()
+  local -a reviewed=()
+  local count_fd
+  local -A count_fds=()
   local -A active_prs=()
   local -A unresolved_prs=()
   local -A finished_prs=()
@@ -58,12 +61,22 @@ show_status() {
     approved+=("$pr"$'\t'"$title")
   done < <(approved_review_rows "$state")
 
-  while IFS=$'\t' read -r pr branch_name head_sha title; do
-    [[ -n ${pr:-} ]] || continue
-    count=$(
-      unresolved_coderabbit_rows "$pr" |
-        awk 'NF { count++ } END { print count + 0 }'
+  # Ask GitHub about all finished PRs at once.
+  mapfile -t reviewed < <(reviewed_rows <<<"$state")
+  for row in "${reviewed[@]}"; do
+    pr=${row%%$'\t'*}
+    exec {count_fd}< <(
+      rows=$(unresolved_coderabbit_rows "$pr") || exit 1
+      awk 'NF { count++ } END { print count + 0 }' <<<"$rows"
     )
+    count_fds[$pr]=$count_fd
+  done
+  for row in "${reviewed[@]}"; do
+    IFS=$'\t' read -r pr branch_name head_sha title <<<"$row"
+    count_fd=${count_fds[$pr]}
+    # Without a count, the PR must not look clean.
+    read -r count <&"$count_fd" || return 1
+    exec {count_fd}<&-
     if (( count > 0 )); then
       unresolved_prs[$pr]=1
       finished_prs[$pr]=1
@@ -72,7 +85,7 @@ show_status() {
     else
       clean+=("$pr"$'\t'"$branch_name"$'\t'"$head_sha"$'\t'"$title")
     fi
-  done < <(reviewed_rows <<<"$state")
+  done
 
   for row in "${approved[@]}"; do
     IFS=$'\t' read -r pr title <<<"$row"
