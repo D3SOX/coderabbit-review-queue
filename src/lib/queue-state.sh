@@ -864,7 +864,7 @@ active_review_rows() {
           and (.creator.login // "") == "coderabbitai"
           and (.description // "") == "Review rate limited"
         )
-        or current_rate_limit_reply != null;
+        or (current_rate_limit_reply | . != null and (.body | chat_limit_reply | not));
 
       .data.repository.pullRequests.nodes[]
       | select(review_running($hang_seconds) and (is_rate_limited | not) and (head_reviewed | not))

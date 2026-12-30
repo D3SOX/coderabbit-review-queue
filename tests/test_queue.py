@@ -1055,7 +1055,7 @@ defer_recent_review_request 2524 head Title || echo 'not deferred'
 
     def test_hung_review_returns_to_the_queue(self):
         # OpenTubeX#4865: a refused review left the check in progress forever,
-        # so the PR never returned to the queue.
+        # so the PR was neither queued nor, after the refusal, shown as active.
         processing = ('Currently processing new changes in this PR. This may take a few minutes, '
                       'please wait...')
         refusal = ('`@D3SOX` have exceeded the limit for the number of chat messages per hour. Please '
@@ -1066,6 +1066,7 @@ defer_recent_review_request 2524 head Title || echo 'not deferred'
             ('hung review', self.running_review(50), True),
             ('summary of a slow review', self.running_review(None, [(40, processing)]), False),
             ('summary of a hung review', self.running_review(None, [(50, processing)]), True),
+            ('running review with a refused message', self.running_review(10, [(5, refusal)]), False),
             ('hung review with a refused message', self.running_review(50, [(45, refusal)]), True),
         ]:
             with self.subTest(name):

@@ -18,6 +18,11 @@ def rate_limit_reply:
   test("rate limited by coderabbit\\.ai|currently rate limited|(more reviews|next review) will be available in|next included review available in|exceeded the limit for the number of chat messages"; "i")
   and (file_limit_summary | not);
 
+# The chat limit alone. It refuses a message, but does not end a review that
+# already runs. jq 1.8.2 crashes if rate_limit_reply calls this.
+def chat_limit_reply:
+  test("exceeded the limit for the number of chat messages"; "i");
+
 # {amount, unit} of the wait a rate-limit reply names, or null.
 def rate_limit_timer:
   ([capture("(?:refills? in|next (?:included )?review available in:?\\*{0,2}|(?:more reviews|next review) will be available in)\\s*\\*{0,2}(?<amount>[0-9]+)\\s+(?<unit>seconds?|minutes?|hours?)"; "i")]
