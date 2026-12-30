@@ -1117,6 +1117,21 @@ exit "$status"
 ''', fixture)
                 self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
 
+    def test_monitor_does_not_stop_on_an_empty_queue_while_a_review_runs(self):
+        # The review can hang and return its PR to the queue.
+        for minutes, stops in [(10, False), (None, True)]:
+            with self.subTest(minutes=minutes):
+                pr = self.running_review(minutes)
+                result = self.run_shell(r'''
+review_hang_seconds=$real_hang_seconds
+stop_when_empty_enabled() { :; }
+desktop_notify() { :; }
+sleep() { :; }
+wait_on_empty_queue "$(cat)" && echo continues || echo stops
+''', {'data': {'repository': {'pullRequests': {'nodes': [pr]}}}})
+                self.assertEqual(result.stdout.split()[-1], 'stops' if stops else 'continues',
+                                 result.stderr)
+
     def test_waiting_for_other_bots_holds_prs_until_they_are_done(self):
         now = datetime.now(timezone.utc)
 
@@ -3080,7 +3095,8 @@ stop_local_monitor >/dev/null
 printf '1\n' >"$stop_when_empty_file"
 unset -f wait_on_empty_queue
 source "$script_dir/lib/queue-state.sh"
-wait_on_empty_queue >/dev/null || [[ -f $monitor_wanted_file ]] || echo 'forgotten when it stops on an empty queue'
+empty='{"data":{"repository":{"pullRequests":{"nodes":[]}}}}'
+wait_on_empty_queue "$empty" >/dev/null || [[ -f $monitor_wanted_file ]] || echo 'forgotten when it stops on an empty queue'
 ''')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(result.stdout.splitlines(), [

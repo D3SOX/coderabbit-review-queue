@@ -434,7 +434,7 @@ while true; do
       sleep 30
       continue
     fi
-    if wait_on_empty_queue; then
+    if wait_on_empty_queue "$state"; then
       continue
     fi
     exit 0
@@ -453,7 +453,7 @@ while true; do
   load_stale_rows "$state"
   if (( ${#stale[@]} == 0 )); then
     (( deferred_review_count > 0 || ${#review_watchers[@]} > 0 )) && continue
-    if wait_on_empty_queue; then
+    if wait_on_empty_queue "$state"; then
       continue
     fi
     exit 0
