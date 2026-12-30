@@ -275,8 +275,13 @@ class StatusMixin:
 
     def refresh(self, manual: bool = False, retry: bool = False) -> None:
         if self.status_process.state() != QProcess.NotRunning:
+            # displayed_repo is empty while a repository name is being typed.
+            if self.displayed_repo not in ("", self.status_repo):
+                # Its result would be discarded; status_finished then queries
+                # the repository shown now.
+                self.status_process.kill()
             # A settings change must not be lost behind an older query.
-            if manual:
+            elif manual:
                 self.status_refresh_pending = True
             return
         if self.status_retry_timer.isActive():

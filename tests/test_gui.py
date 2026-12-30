@@ -1428,8 +1428,19 @@ class ReviewRequestRefreshTests(unittest.TestCase):
         window.repo_combo.addItem.assert_called_once_with("Example/Repo")
         window.activate_repo.assert_called_once_with("Example/Repo")
 
+    def test_switching_repositories_does_not_wait_for_the_previous_refresh(self):
+        window = Mock()
+        window.status_process.state.return_value = QProcess.Running
+        window.status_repo = "old/repo"
+        for displayed, stopped in (("old/repo", False), ("", False), ("new/repo", True)):
+            with self.subTest(displayed=displayed):
+                window.displayed_repo = displayed
+                queue_gui.QueueWindow.refresh(window)
+                self.assertEqual(window.status_process.kill.called, stopped)
+
     def test_manual_refresh_during_running_refresh_runs_afterwards(self):
         window = Mock()
+        window.status_repo = window.displayed_repo = "example/repo"
         window.status_refresh_pending = False
         window.status_process.state.return_value = QProcess.Running
 
