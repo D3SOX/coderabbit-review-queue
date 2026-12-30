@@ -2794,6 +2794,30 @@ paste -sd ' ' "$queue_order_file"
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(result.stdout.split('\n')[0], '7 3 2 1 5')
 
+    def test_pinned_prs_stay_at_their_end_of_the_queue(self):
+        result = self.run_shell(r'''
+state='{"data":{"repository":{"pullRequests":{"nodes":[{"number":1},{"number":2},{"number":3},{"number":4},{"number":5}]}}}}'
+queue() { printf '%s\n' "$@" | place_queue_rows "$state" | paste -sd ' '; }
+printf '1\n2\n3\n4\n' >"$queue_order_file"
+main --repo example/repo --pin top 3
+main --repo example/repo --pin bottom 1 2
+# 5 is new and goes to the top of the unpinned PRs.
+queue 5 4 3 2 1
+paste -sd ' ' "$queue_order_file"
+main --repo example/repo --pin top 2
+main --repo example/repo --pin none 1
+queue 5 4 3 2 1
+sort "$queue_pins_file"
+main --repo example/repo --pin left 1 || echo "refused $?"
+printf 'pi\n' >"$monitor_host_file"
+ssh_queue_command() { echo "ssh $*"; }
+main --repo example/repo --pin none 3 1
+''')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(result.stdout.splitlines(), [
+            '3 5 4 1 2', '3 5 4 1 2', '3 2 5 4 1', '2\ttop', '3\ttop', 'refused 2',
+            'ssh pi --pin none 3 1 --local-monitor'])
+
     def test_monitor_commands_run_on_the_monitor_host(self):
         result = self.run_shell(r'''
 printf 'pi\n' >"$monitor_host_file"

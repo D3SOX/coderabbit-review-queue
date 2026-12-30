@@ -4,6 +4,7 @@ import fcntl
 import os
 import re
 import time
+from contextlib import contextmanager
 from functools import wraps
 from pathlib import Path
 
@@ -20,6 +21,8 @@ from queue_gui_tray import check_icon
 WAITING_FOR_BOTS = "Waiting for bots"
 # Rows the user can reorder; held PRs keep their place once released.
 MOVABLE_STATUSES = {"Queued", WAITING_FOR_BOTS}
+# A queue row's pin: "top", "bottom", or "".
+PIN_ROLE = Qt.UserRole + 3
 # The monitor takes a few seconds to pick up a check or cancel request. Stop
 # treating it as pending after this long in case the request never arrived.
 QUOTA_REQUEST_TIMEOUT = 60
@@ -71,6 +74,39 @@ def fill_slots(base: list[str], order: list[str]) -> list[str]:
         for number in dict.fromkeys(base)
     ]
     return merged + list(pending)
+
+
+def read_pins(path: Path) -> dict[str, str]:
+    try:
+        rows = [line.split("\t") for line in path.read_text().splitlines()]
+    except OSError:
+        return {}
+    return {row[0]: row[1] for row in rows if len(row) == 2 and row[1] in {"top", "bottom"}}
+
+
+def pin_rank(pin: str | None) -> int:
+    return {"top": 0, "bottom": 2}.get(pin or "", 1)
+
+
+def show_pin(item: QTreeWidgetItem, pin: str | None) -> None:
+    item.setData(0, PIN_ROLE, pin or "")
+    item.setIcon(0, QIcon.fromTheme("window-pin", QIcon.fromTheme("pin")) if pin else QIcon())
+    item.setToolTip(0, f"Pinned to the {pin}" if pin else "")
+
+
+@contextmanager
+def queue_order_lock(order_file: Path):
+    """The monitor changes the saved order and pins under the same lock."""
+    STATE_ROOT.mkdir(parents=True, exist_ok=True)
+    with order_file.with_suffix(order_file.suffix + ".lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def replace_file(path: Path, text: str) -> None:
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text(text)
+    os.replace(temporary, path)
 
 
 def parse_agent_task(progress: str) -> tuple[str, str, str]:
@@ -662,7 +698,9 @@ class StatusMixin:
                     queued.append((number, title))
 
         repo = self.selected_repo()
+        pins: dict[str, str] = {}
         if repo:
+            pins = read_pins(self.queue_pins_file(repo))
             try:
                 saved_order = self.queue_order_file(repo).read_text().splitlines()
             except OSError:
@@ -673,6 +711,7 @@ class StatusMixin:
             numbers = list(titles)
             saved = [number for number in dict.fromkeys(saved_order) if number in titles]
             queued = [(number, titles[number]) for number in fill_slots(numbers, saved)]
+            queued.sort(key=lambda row: pin_rank(pins.get(row[0])))
 
         self.active_reviews = active
         self.approved_review_numbers = approved_numbers
@@ -706,6 +745,7 @@ class StatusMixin:
             item.setData(0, Qt.UserRole + 1, review_status)
             # Live monitor phases overlay this; an idle monitor restores it.
             item.setData(0, Qt.UserRole + 2, review_status)
+            show_pin(item, pins.get(number))
             self.queue.addTopLevelItem(item)
             if number == selected_number:
                 self.queue.setCurrentItem(item, 0, QItemSelectionModel.NoUpdate)
@@ -757,6 +797,7 @@ class StatusMixin:
         selected_numbers = {item.data(0, Qt.UserRole) for item in self.queue.selectedItems()}
         selected_number = selected.data(0, Qt.UserRole) if selected else None
         base_status = "Queued"
+        pin = ""
         for index in range(self.queue.topLevelItemCount()):
             item = self.queue.topLevelItem(index)
             if item.data(0, Qt.UserRole) == number:
@@ -766,11 +807,13 @@ class StatusMixin:
                 base_status = item.data(0, Qt.UserRole + 2) or item.data(
                     0, Qt.UserRole + 1
                 )
+                pin = item.data(0, PIN_ROLE)
                 break
         live_item = QTreeWidgetItem([f"#{number}", title, status])
         live_item.setData(0, Qt.UserRole, number)
         live_item.setData(0, Qt.UserRole + 1, status)
         live_item.setData(0, Qt.UserRole + 2, base_status)
+        show_pin(live_item, pin)
         self.queue.insertTopLevelItem(0, live_item)
         if selected_number == number:
             self.queue.setCurrentItem(live_item, 0, QItemSelectionModel.NoUpdate)
@@ -799,6 +842,9 @@ class StatusMixin:
             and not self.queue.topLevelItem(row + offset).isSelected()
             and self.queue.topLevelItem(row + offset).data(0, Qt.UserRole + 1)
             in MOVABLE_STATUSES
+            # Moves stay among the PRs with the same pin.
+            and self.queue.topLevelItem(row + offset).data(0, PIN_ROLE)
+            == self.queue.topLevelItem(row).data(0, PIN_ROLE)
             for row in rows
         ):
             return []
@@ -922,6 +968,8 @@ class StatusMixin:
                 if (
                     other.isSelected()
                     or other.data(0, Qt.UserRole + 1) not in MOVABLE_STATUSES
+                    or other.data(0, PIN_ROLE)
+                    != self.queue.topLevelItem(row).data(0, PIN_ROLE)
                 ):
                     continue
                 item = self.queue.takeTopLevelItem(row)
@@ -951,6 +999,62 @@ class StatusMixin:
         self.apply_review_estimates()
         self.update_queue_buttons()
 
+    def show_queue_menu(self, position: QPoint) -> None:
+        if self.queue.itemAt(position) is None:
+            return
+        # The right click already selected the row under the pointer.
+        pins = {item.data(0, PIN_ROLE) or "" for item in self.queue.selectedItems()}
+        menu = QMenu(self.queue)
+        menu.setAttribute(Qt.WA_DeleteOnClose)
+        for pin, icon, label in (
+            ("top", "go-top", "Pin to top"),
+            ("bottom", "go-bottom", "Pin to bottom"),
+            ("", "window-unpin", "Unpin"),
+        ):
+            action = menu.addAction(QIcon.fromTheme(icon), label)
+            action.setEnabled(bool(pins - {pin}))
+            action.triggered.connect(lambda _checked=False, pin=pin: self.pin_selected(pin))
+        menu.popup(self.queue.viewport().mapToGlobal(position))
+
+    def pin_selected(self, pin: str) -> None:
+        """Pin the selected PRs to the "top" or "bottom"; "" unpins them."""
+        repo = self.selected_repo()
+        selected = sorted(self.queue.selectedItems(), key=self.queue.indexOfTopLevelItem)
+        numbers = [item.data(0, Qt.UserRole) for item in selected]
+        if not repo or not numbers:
+            return
+        order_file = self.queue_order_file(repo)
+        pins_file = self.queue_pins_file(repo)
+        with queue_order_lock(order_file):
+            pins = {number: value for number, value in read_pins(pins_file).items()
+                    if number not in numbers}
+            if pin:
+                pins.update(dict.fromkeys(numbers, pin))
+            replace_file(pins_file, "".join(f"{number}\t{value}\n" for number, value in pins.items()))
+        if self.monitor_host(repo):
+            QProcess.startDetached(SCRIPT, ["--repo", repo, "--pin", pin or "none", *numbers])
+
+        for item in selected:
+            show_pin(item, pin)
+        current_item = self.queue.currentItem()
+        scroll_position = self.queue.verticalScrollBar().value()
+        items = [self.queue.takeTopLevelItem(0) for _ in range(self.queue.topLevelItemCount())]
+        # Running reviews and checks stay first.
+        items.sort(key=lambda item: pin_rank(item.data(0, PIN_ROLE))
+                   if item.data(0, Qt.UserRole + 1) in MOVABLE_STATUSES else -1)
+        self.queue.addTopLevelItems(items)
+        for item in selected:
+            item.setSelected(True)
+        if current_item is not None:
+            self.queue.setCurrentItem(current_item, 0, QItemSelectionModel.NoUpdate)
+        self.queue.doItemsLayout()
+        self.queue.verticalScrollBar().setValue(scroll_position)
+        self.save_order()
+        self.apply_review_estimates()
+        self.update_queue_buttons()
+        what = f"#{numbers[0]}" if len(numbers) == 1 else f"{len(numbers)} PRs"
+        self.show_transient_status(f"Pinned {what} to the {pin}" if pin else f"Unpinned {what}")
+
     def save_order(self) -> None:
         numbers = [
             self.queue.topLevelItem(index).data(0, Qt.UserRole)
@@ -963,20 +1067,15 @@ class StatusMixin:
         repo = self.selected_repo()
         if not repo:
             return
-        STATE_ROOT.mkdir(parents=True, exist_ok=True)
         order_file = self.queue_order_file(repo)
-        lock_file = order_file.with_suffix(order_file.suffix + ".lock")
-        with lock_file.open("w") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
+        with queue_order_lock(order_file):
             try:
                 saved = order_file.read_text().splitlines()
             except OSError:
                 saved = []
             # PRs not shown here, such as ones in review, keep their slots.
             merged = fill_slots(saved, numbers)
-            temporary = order_file.with_name(order_file.name + ".tmp")
-            temporary.write_text("".join(f"{number}\n" for number in merged))
-            os.replace(temporary, order_file)
+            replace_file(order_file, "".join(f"{number}\n" for number in merged))
         # The mirror shows the new order at once; the monitor's host keeps it
         # and merges it the same way.
         if self.monitor_host(repo):
@@ -985,3 +1084,6 @@ class StatusMixin:
 
     def queue_order_file(self, repo: str) -> Path:
         return self.repo_state_file(repo, "order.txt")
+
+    def queue_pins_file(self, repo: str) -> Path:
+        return self.repo_state_file(repo, "pins.tsv")

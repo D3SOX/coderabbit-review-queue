@@ -78,6 +78,7 @@ def parse_status(status: str) -> dict:
     finished: list[dict] = []
     active: set[str] = set()
     opened: dict[str, int] = {}
+    pins: dict[str, str] = {}
     starts: list[int] = []
     expiry = None
     section = ""
@@ -87,6 +88,8 @@ def parse_status(status: str) -> dict:
                 number, _, epoch = value.partition("=")
                 if epoch.isdigit():
                     opened[number] = int(epoch)
+        elif line.startswith("Pinned PRs: "):
+            pins = dict(value.split("=", 1) for value in line.split(": ", 1)[1].split() if "=" in value)
         elif line == "Active reviews:":
             section = "active"
         elif line == "Queued PRs:":
@@ -119,6 +122,7 @@ def parse_status(status: str) -> dict:
     pending = iter(starts)
     for row in queue:
         row["opened"] = opened.get(row["number"])
+        row["pin"] = pins.get(row["number"], "")
         row["start"] = next(pending, None) if row["status"] == "Queued" else None
     return {"queue": queue, "finished": finished, "expiry": expiry}
 
@@ -485,6 +489,7 @@ ICONS = {
     "up": '<path d="m5 12 7-7 7 7"/><path d="M12 19V5"/>',
     "down": '<path d="M12 5v14"/><path d="m19 12-7 7-7-7"/>',
     "bottom": '<path d="M12 17V3"/><path d="m6 11 6 6 6-6"/><path d="M19 21H5"/>',
+    "pin": '<path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/>',
     "clock": '<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>',
     "hourglass": '<path d="M5 22h14"/><path d="M5 2h14"/><path d="M17 22v-4.17a2 2 0 0 0-.59-1.42L12 12l-4.41 4.41A2 2 0 0 0 7 17.83V22"/><path d="M7 2v4.17a2 2 0 0 0 .59 1.42L12 12l4.41-4.41A2 2 0 0 0 17 6.17V2"/>',
     "pr": '<circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7"/><path d="M6 9v12"/>',
@@ -617,8 +622,6 @@ def repo_page(repo: str, flash: str) -> bytes:
             f'<span class=label>{icon("window")}next review window, <span data-kind=in data-epoch="{when}"></span></span></p>'
         )
     queue = data["queue"]
-    movable = [row["number"] for row in queue if row["status"] != "In progress"]
-    order = " ".join(movable)
     updated = (f'<span class=updated{" data-loading" if loading else ""} data-since="{loaded}">'
                f'{icon("refresh") if loading else ""}updated <span data-kind=ago data-epoch="{int(loaded)}"></span>'
                "</span>")
@@ -646,10 +649,15 @@ def repo_page(repo: str, flash: str) -> bytes:
             notes.append(f'<span class=why>{icon("hourglass")}{html.escape(row["reason"])}</span>')
         if row["opened"]:
             notes.append(f'{icon("clock")}Opened <span data-kind=ago data-epoch="{row["opened"]}"></span>')
+        if row["pin"]:
+            notes.append(f'{icon("pin")}Pinned to the {html.escape(row["pin"])}')
         moves = ""
-        if number in movable:
+        if row["status"] != "In progress":
+            # Moves stay among the PRs with the same pin.
+            movable = [other["number"] for other in queue
+                       if other["status"] != "In progress" and other["pin"] == row["pin"]]
             moves = "<div class=moves>" + "".join(
-                button(f"{base}/move", "", {"pr": number, "to": direction, "order": order}, tip=tip,
+                button(f"{base}/move", "", {"pr": number, "to": direction, "order": " ".join(movable)}, tip=tip,
                        disabled=number == (movable[0] if direction in {"top", "up"} else movable[-1]),
                        glyph=direction)
                 for direction, tip in (

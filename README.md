@@ -18,6 +18,9 @@ requests.
   default to the top). Drafts, branches, authors, and titles can be excluded;
   `pull` and `dependabot` are excluded by default. Title patterns ignore case
   and accept `*` and `?` wildcards, as in `chore(deps)*`.
+- Pins PRs to the top or bottom of the queue: right-click one or more rows in the
+  queue table. A pinned PR keeps its end of the queue when other PRs arrive or
+  it returns with new commits, until you choose **Unpin** or it closes.
 - Uses CodeRabbit's quota response to time the next request, rechecks before
   posting, and guards against duplicate `@coderabbitai review` comments.
   Once CodeRabbit accepts a review, the next PR is checked right away, so plans

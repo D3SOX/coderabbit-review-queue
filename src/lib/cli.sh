@@ -33,6 +33,9 @@ show_status() {
     [.data.repository.pullRequests.nodes[]? | select(.createdAt)
       | "\(.number)=\(.createdAt | fromdateiso8601)"] | join(" ")
   ' <<<"$state")"
+  if [[ -s $queue_pins_file ]]; then
+    printf 'Pinned PRs: %s\n' "$(awk -F '\t' '{ printf "%s%s=%s", sep, $1, $2; sep = " " }' "$queue_pins_file")"
+  fi
 
   while IFS=$'\t' read -r pr title; do
     [[ -n ${pr:-} ]] || continue

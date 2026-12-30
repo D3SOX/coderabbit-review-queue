@@ -25,6 +25,7 @@ monitor_pid_file=''
 monitor_lock_file=''
 monitor_lock_fd=''
 queue_order_file=''
+queue_pins_file=''
 quota_expiry_file=''
 review_requests_file=''
 review_history_file=''
@@ -136,7 +137,8 @@ main() {
   local task_branch=''
   local task_head=''
   local move_target='' move_if_running=0 sync_host='' sync_direction=''
-  local -a queue_order=()
+  local -a queue_order=() pin_prs=()
+  local pin=''
   local web_port='' rename_target=''
 
   while (( $# > 0 )); do
@@ -251,6 +253,19 @@ main() {
           shift
         done
         ;;
+      --pin)
+        (( $# >= 3 )) && [[ $2 =~ ^(top|bottom|none)$ && $3 =~ ^[0-9]+$ ]] || {
+          printf '%s\n' '--pin requires top, bottom, or none, and at least one PR number.' >&2
+          return 2
+        }
+        action='pin'
+        pin=$2
+        shift 2
+        while (( $# > 0 )) && [[ $1 =~ ^[0-9]+$ ]]; do
+          pin_prs+=("$1")
+          shift
+        done
+        ;;
       *)
         printf 'Usage: %s [--repo OWNER/NAME] [--status|--gui|--web [PORT]|--list-repos|--play-notify-sound|--set-excluded-authors LIST]\n' "$0" >&2
         return 2
@@ -299,6 +314,7 @@ main() {
   case $action in
     status | cached-status | monitor-info | stop-monitor | export-state) forward_args=("--$action") ;;
     set-order) forward_args=(--set-order "${queue_order[@]}") ;;
+    pin) forward_args=(--pin "$pin" "${pin_prs[@]}") ;;
     check-quota-now) forward_args=(--check-quota-now) ;;
     cancel-quota-check) forward_args=(--cancel-quota-check) ;;
   esac
@@ -319,6 +335,7 @@ main() {
     import-state) import_monitor_state; return ;;
     push-settings) push_monitor_settings; return ;;
     set-order) set_queue_order "${queue_order[@]}"; return ;;
+    pin) set_queue_pin "$pin" "${pin_prs[@]}"; return ;;
     check-quota-now) mkdir -p "$state_root" && : >"$check_quota_now_file"; return ;;
     # An empty file asks the monitor to stop waiting for CodeRabbit's answer.
     cancel-quota-check) mkdir -p "$state_root" && : >"$quota_check_cancelled_file"; return ;;

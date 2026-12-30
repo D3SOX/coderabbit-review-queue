@@ -160,7 +160,7 @@ snapshot() {
 }
 
 # Every per-repository file name after "$repo_key-"; see configure_repo.
-repo_state_suffixes='agent-host|check-quota-now|codex-off\.txt|excluded-authors|excluded-branches|excluded-titles|ignore-drafts|monitor-host|monitor\.log|monitor-state\.tsv|monitor-wanted|new-items-at-top|notifications|notify-sound|notify-sound-path|notify-sound-volume|order\.txt|other-review-threads\.tsv|quota-check-cancelled|quota-expiry\.txt|requeued-heads\.tsv|requeued-items-at-top|review-completion\.tsv|review-history\.tsv|review-requests\.tsv|skipped-heads\.tsv|snapshot\.json|snapshot\.lock|status\.txt|stop-when-empty|wait-for-other-bots'
+repo_state_suffixes='agent-host|check-quota-now|codex-off\.txt|excluded-authors|excluded-branches|excluded-titles|ignore-drafts|monitor-host|monitor\.log|monitor-state\.tsv|monitor-wanted|new-items-at-top|notifications|notify-sound|notify-sound-path|notify-sound-volume|order\.txt|other-review-threads\.tsv|pins\.tsv|quota-check-cancelled|quota-expiry\.txt|requeued-heads\.tsv|requeued-items-at-top|review-completion\.tsv|review-history\.tsv|review-requests\.tsv|skipped-heads\.tsv|snapshot\.json|snapshot\.lock|status\.txt|stop-when-empty|wait-for-other-bots'
 
 configure_repo() {
   local selected=$1
@@ -196,6 +196,7 @@ configure_repo() {
   monitor_pid_file="$runtime_root/coderabbit-review-queue-$repo_key.pid"
   monitor_lock_file="$runtime_root/coderabbit-review-queue-$repo_key.lock"
   queue_order_file="$state_root/$repo_key-order.txt"
+  queue_pins_file="$state_root/$repo_key-pins.tsv"
   quota_expiry_file="$state_root/$repo_key-quota-expiry.txt"
   review_requests_file="$state_root/$repo_key-review-requests.tsv"
   review_history_file="$state_root/$repo_key-review-history.tsv"
@@ -745,16 +746,18 @@ load_stale_rows() {
 # order. A PR missing from the saved order is new: it is saved at the top or
 # bottom once, held or not, so later moves and refreshes keep its slot. PRs that
 # are no longer open leave the saved order; others keep their slots while
-# they are out of the queue, for example in review.
+# they are out of the queue, for example in review. Pinned PRs stay at their end
+# of the queue, in saved order; pins.tsv holds "PR, top or bottom".
 place_queue_rows() {
-  local state=$1 order_lock_fd at_top=false saved='' result
+  local state=$1 order_lock_fd at_top=false saved='' pins='' result
   local queued
   queued=$(jq -R . | jq -sc .)
   ! new_items_at_top_enabled || at_top=true
   exec {order_lock_fd}>"$queue_order_file.lock"
   flock -x "$order_lock_fd"
   [[ ! -f $queue_order_file ]] || saved=$(<"$queue_order_file")
-  result=$(jq -c --arg saved "$saved" --argjson top "$at_top" --argjson queued "$queued" '
+  [[ ! -f $queue_pins_file ]] || pins=$(<"$queue_pins_file")
+  result=$(jq -c --arg saved "$saved" --arg pins "$pins" --argjson top "$at_top" --argjson queued "$queued" '
     # Without a PR list, as in a partial snapshot, keep every saved slot.
     (.data.repository.pullRequests.nodes // null
       | if . then map(.number | tostring) + $queued else null end) as $open
@@ -762,7 +765,9 @@ place_queue_rows() {
     | (reduce ($lines[] | select(test("^[0-9]+$") and ($open == null or IN($open[])))) as $n
         ([]; if any(.[]; . == $n) then . else . + [$n] end)) as $kept
     | ($queued - $kept) as $new
-    | (if $top then $new + $kept else $kept + ($new | reverse) end) as $order
+    | ($pins | split("\n") | map(split("\t") | {(.[0] // ""): .[1]}) | add // {}) as $pin
+    | (if $top then $new + $kept else $kept + ($new | reverse) end
+        | sort_by({top: 0, bottom: 2}[$pin[.] // ""] // 1)) as $order
     | {save: ($order != ($lines | map(select(length > 0)))), order: $order,
        queue: [$order[] | select(IN($queued[]))]}
   ' <<<"$state")
@@ -1072,7 +1077,7 @@ prune_state_files() {
   local file order_lock_fd
   exec {order_lock_fd}>"$queue_order_file.lock"
   flock -x "$order_lock_fd"
-  for file in "$queue_order_file" "$requeued_heads_file" "$other_review_threads_file" \
+  for file in "$queue_order_file" "$queue_pins_file" "$requeued_heads_file" "$other_review_threads_file" \
     "$skipped_heads_file"; do
     [[ -f $file ]] || continue
     temporary=$(mktemp "$file.XXXXXX")

@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
     QSystemTrayIcon,
     QSplitter,
     QStyledItemDelegate,
+    QStyleOptionViewItem,
     QTreeWidget,
     QVBoxLayout,
     QWidget,
@@ -59,6 +60,15 @@ class PaddedDelegate(QStyledItemDelegate):
     def sizeHint(self, option, index):
         size = super().sizeHint(option, index)
         return QSize(size.width() + 12, size.height())
+
+
+class QueueDelegate(PaddedDelegate):
+    """Shows a pin after the PR number, so the numbers stay aligned."""
+
+    def initStyleOption(self, option, index):
+        super().initStyleOption(option, index)
+        if index.column() == 0:
+            option.decorationPosition = QStyleOptionViewItem.Right
 
 
 def fit_columns(
@@ -512,16 +522,24 @@ class QueueWindow(SettingsMixin, StatusMixin, MonitorHostMixin, RepoIconsMixin, 
         self.queue.setRootIsDecorated(False)
         self.queue.setAlternatingRowColors(True)
         self.queue.setSelectionMode(QTreeWidget.ExtendedSelection)
-        self.queue.setToolTip("Select multiple PRs with Ctrl-click or Shift-click to move them together.")
+        self.queue.setToolTip(
+            "Select multiple PRs with Ctrl-click or Shift-click to move them together. "
+            "Right-click to pin them to the top or bottom."
+        )
         # Status and estimate follow the title instead of sitting at the far
         # right; the cap keeps a very long title from pushing them out of view.
         fit_columns(self.queue, fitted=(0, 1, 2, 4), stretch=3)
+        self.queue.setItemDelegate(QueueDelegate(self.queue))
+        # Small enough that a pin does not make its row taller.
+        self.queue.setIconSize(QSize(16, 16))
         self.queue.header().setMaximumSectionSize(800)
         enable_column_menu(self.queue, "queue", stretch=3)
         self.queue.itemDoubleClicked.connect(
             lambda item, _column: self.open_pr_number(item.data(0, Qt.UserRole))
         )
         self.queue.itemSelectionChanged.connect(self.update_queue_buttons)
+        self.queue.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.queue.customContextMenuRequested.connect(self.show_queue_menu)
 
         self.tasks = QTreeWidget()
         self.tasks.setHeaderLabels(

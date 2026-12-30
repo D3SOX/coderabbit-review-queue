@@ -26,7 +26,7 @@ MONITOR_SETTING_SUFFIXES = (
 )
 # Mirrors monitor_mirror_suffixes in lib/monitor-host.sh.
 MONITOR_MIRROR_SUFFIXES = (
-    "monitor-state.tsv", "order.txt", "review-completion.tsv", "review-requests.tsv",
+    "monitor-state.tsv", "order.txt", "pins.tsv", "review-completion.tsv", "review-requests.tsv",
 )
 REMOTE_MIRROR_ROOT = STATE_ROOT / "remote-monitors"
 QUEUE_HOSTS_FILE = STATE_ROOT / "queue-hosts"

@@ -8,11 +8,13 @@ monitor_setting_suffixes=(
 )
 # Queue progress that moves with the monitor.
 monitor_runtime_suffixes=(
-  order.txt quota-expiry.txt requeued-heads.tsv review-completion.tsv review-history.tsv
-  review-requests.tsv
+  order.txt pins.tsv quota-expiry.txt requeued-heads.tsv review-completion.tsv
+  review-history.tsv review-requests.tsv
 )
 # Files the GUI mirrors from a remote monitor to show its live state.
-monitor_mirror_suffixes=(monitor-state.tsv order.txt review-completion.tsv review-requests.tsv)
+monitor_mirror_suffixes=(
+  monitor-state.tsv order.txt pins.tsv review-completion.tsv review-requests.tsv
+)
 
 monitor_host() {
   local host=''
@@ -148,9 +150,9 @@ import_monitor_state() {
       continue
     fi
     file="$state_root/$repo_key-$name"
-    # The monitor rewrites the queue order under this lock.
+    # The monitor rewrites the queue order and pins under this lock.
     lock_fd=''
-    if [[ $name == order.txt ]]; then
+    if [[ $name == order.txt || $name == pins.tsv ]]; then
       exec {lock_fd}>"$queue_order_file.lock"
       flock -x "$lock_fd"
     fi
@@ -181,6 +183,23 @@ set_queue_order() {
     END { while (next_index < count) print order[++next_index] }
   ' - "$saved" >"$temporary"
   mv -- "$temporary" "$queue_order_file"
+  exec {lock_fd}>&-
+}
+
+# Pins PRs to the "top" or "bottom" of the queue; "none" unpins them.
+set_queue_pin() {
+  local pin=$1 temporary lock_fd saved=/dev/null
+  shift
+  exec {lock_fd}>"$queue_order_file.lock"
+  flock -x "$lock_fd"
+  [[ ! -f $queue_pins_file ]] || saved=$queue_pins_file
+  temporary=$(mktemp "$queue_pins_file.XXXXXX")
+  awk -F '\t' -v pin="$pin" -v numbers="$*" '
+    BEGIN { count = split(numbers, list, " "); for (i = 1; i <= count; i++) changed[list[i]] = 1 }
+    !($1 in changed)
+    END { if (pin != "none") for (i = 1; i <= count; i++) printf "%s\t%s\n", list[i], pin }
+  ' "$saved" >"$temporary"
+  mv -- "$temporary" "$queue_pins_file"
   exec {lock_fd}>&-
 }
 

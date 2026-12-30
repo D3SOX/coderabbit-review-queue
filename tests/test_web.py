@@ -2,6 +2,7 @@ import http.client
 import importlib.util
 import os
 from pathlib import Path
+import re
 import shutil
 import sys
 import tempfile
@@ -45,6 +46,17 @@ class WebTests(unittest.TestCase):
         self.assertEqual(data["queue"][2]["opened"], 1795003600)
         self.assertEqual(data["finished"], [{"number": "5", "title": "Done one", "result": "Approved"}])
         self.assertEqual(web.epoch(data["expiry"]), 1795430104)
+
+    def test_moves_stay_among_prs_with_the_same_pin(self):
+        status = "Pinned PRs: 1=top 4=bottom\nQueued PRs:\n" + "".join(f"  #{n} PR {n}\n" for n in range(1, 5))
+        with patch.object(web, "monitor_running", return_value=True), \
+                patch.object(web.STATUS, "get", return_value=(0.0, 0, status, False)), \
+                patch.object(web.PROJECT_ICONS, "ensure"):
+            body = web.repo_page("me/repo", "").decode()
+        self.assertIn("Pinned to the top", body)
+        self.assertIn("Pinned to the bottom", body)
+        self.assertEqual(set(re.findall(r'name="order" value="([^"]*)"', body)), {"1", "2 3", "4"})
+        self.assertRegex(body, r'<button[^>]*aria-label="Move #2 up" disabled>')
 
     def test_moves(self):
         order = ["1", "2", "3"]

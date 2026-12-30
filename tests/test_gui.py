@@ -363,6 +363,7 @@ class ReviewRequestRefreshTests(unittest.TestCase):
             window.selected_repo.return_value = "example/repo"
             window.monitor_host.return_value = ""
             window.queue_order_file.return_value = order_file
+            window.queue_pins_file.return_value = root / "pins.tsv"
             window.new_items_at_top_file.return_value = root / "new-items-at-top"
             window.save_order = lambda: queue_gui.QueueWindow.save_order(window)
             shown = lambda: [window.queue.topLevelItem(i).text(0) for i in range(window.queue.topLevelItemCount())]
@@ -636,6 +637,55 @@ class ReviewRequestRefreshTests(unittest.TestCase):
                 )
                 self.assertEqual(window.queue.currentItem().data(0, Qt.UserRole), str(selected[0]))
                 window.save_order.assert_called_once()
+        app.processEvents()
+
+    def test_pinned_prs_sort_to_their_end_and_other_moves_stop_there(self):
+        app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            window = Mock()
+            window.queue = queue_gui.QTreeWidget()
+            window.queue.setSelectionMode(queue_gui.QTreeWidget.ExtendedSelection)
+            window.monitor_activity = None
+            window.selected_repo.return_value = "example/repo"
+            window.monitor_host.return_value = ""
+            window.queue_order_file.return_value = root / "order.txt"
+            window.queue_pins_file.return_value = root / "pins.tsv"
+            for name in ("save_order", "queue_move_rows"):
+                setattr(window, name, getattr(queue_gui.QueueWindow, name).__get__(window))
+            status = ("Active reviews:\n  #9 Running\n"
+                      "Queued PRs:\n" + "".join(f"  #{n} PR {n}\n" for n in range(1, 6)))
+            shown = lambda: [int(window.queue.topLevelItem(i).data(0, Qt.UserRole))
+                             for i in range(window.queue.topLevelItemCount())]
+
+            def select(*numbers):
+                window.queue.clearSelection()
+                for index, number in enumerate(shown()):
+                    window.queue.topLevelItem(index).setSelected(number in numbers)
+
+            with patch.object(queue_gui_status, "STATE_ROOT", root):
+                queue_gui.QueueWindow.populate_queue(window, status)
+                select(4)
+                queue_gui.QueueWindow.pin_selected(window, "top")
+                select(1, 2)
+                queue_gui.QueueWindow.pin_selected(window, "bottom")
+                self.assertEqual(shown(), [9, 4, 3, 5, 1, 2])
+                self.assertEqual((root / "order.txt").read_text().split(), ["4", "3", "5", "1", "2"])
+                self.assertEqual((root / "pins.tsv").read_text(), "4\ttop\n1\tbottom\n2\tbottom\n")
+                # A refresh with an older status keeps the pins.
+                queue_gui.QueueWindow.populate_queue(window, status)
+                self.assertEqual(shown(), [9, 4, 3, 5, 1, 2])
+                self.assertEqual({item.data(0, Qt.UserRole) for item in window.queue.selectedItems()}, {"1", "2"})
+                # An unpinned PR moves only up to the pinned one.
+                select(5)
+                queue_gui.QueueWindow.move_selected(window, -1, to_edge=True)
+                self.assertEqual(shown(), [9, 4, 5, 3, 1, 2])
+                self.assertEqual(window.queue_move_rows(-1), [])
+                select(2)
+                queue_gui.QueueWindow.move_selected(window, -1, to_edge=True)
+                self.assertEqual(shown(), [9, 4, 5, 3, 2, 1])
+                queue_gui.QueueWindow.pin_selected(window, "")
+                self.assertEqual((root / "pins.tsv").read_text(), "4\ttop\n1\tbottom\n")
         app.processEvents()
 
     def test_multi_move_cannot_cross_active_review_or_move_mixed_selection(self):
