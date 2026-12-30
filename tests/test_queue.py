@@ -2818,6 +2818,40 @@ main --repo example/repo --pin none 3 1
             '3 5 4 1 2', '3 5 4 1 2', '3 2 5 4 1', '2\ttop', '3\ttop', 'refused 2',
             'ssh pi --pin none 3 1 --local-monitor'])
 
+    def test_skipped_pr_leaves_the_queue_until_a_push_or_unskip(self):
+        result = self.run_shell(r'''
+fixture=$(cat)
+snapshot() { printf '%s\n' "$fixture"; }
+status_quota_available() { :; }
+list() { show_status 60 | grep -E '^(Skipped|Queued)|^  #' | paste -sd ' ' || true; }
+# CodeRabbit refused 3; putting back skipped PRs leaves that alone.
+printf '3\thead\tReview skipped\n' >"$skipped_heads_file"
+main --repo example/repo --skip 1 2
+list
+main --repo example/repo --unskip 2 3
+list
+fixture=$(jq -c '(.data.repository.pullRequests.nodes[] | select(.number == 1)).headRefOid = "new"' <<<"$fixture")
+list
+main --repo example/repo --skip 9 || echo "failed $?"
+export_monitor_state all | jq -r '.["skipped-heads.tsv"]' | cut -f1 | paste -sd ' '
+printf 'pi\n' >"$monitor_host_file"
+ssh_queue_command() { echo "ssh $*"; }
+main --repo example/repo --skip 4 5
+''', {'data': {'repository': {'pullRequests': {'nodes': [
+            {**self.pr(n), 'title': f'PR {n}'} for n in (1, 2, 3, 4)]}}}})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        lines = result.stdout.splitlines()
+        self.assertEqual(lines[0], 'Skipped PRs:   #1 PR 1   #2 PR 2 Queued PRs:   #4 PR 4')
+        self.assertTrue(lines[1].startswith('Skipped PRs:   #1 PR 1 Queued PRs:'), lines[1])
+        self.assertIn('#2 PR 2', lines[1])
+        self.assertNotIn('#3', lines[1])
+        self.assertNotIn('Skipped', lines[2])
+        self.assertIn('#1 PR 1', lines[2])
+        self.assertEqual(lines[3], 'failed 1')
+        self.assertIn('PR #9 is not open.', result.stderr)
+        self.assertEqual(lines[4].split(), ['3', '1'])
+        self.assertEqual(lines[-1], 'ssh pi --skip 4 5 --local-monitor')
+
     def test_monitor_commands_run_on_the_monitor_host(self):
         result = self.run_shell(r'''
 printf 'pi\n' >"$monitor_host_file"

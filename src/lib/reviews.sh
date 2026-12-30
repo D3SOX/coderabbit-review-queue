@@ -461,11 +461,52 @@ wait_for_acceptance() {
   return 1
 }
 
+# skipped-heads.tsv: "PR, head, reason". Unskipping rewrites it, so append
+# under the queue order lock.
+record_skipped_heads() {
+  local lock_fd
+  exec {lock_fd}>"$queue_order_file.lock"
+  flock -x "$lock_fd"
+  cat >>"$skipped_heads_file"
+  exec {lock_fd}>&-
+}
+
+# Leaves the PRs' current heads out of the queue until a new push.
+skip_prs() {
+  local state pr head_sha rows=''
+  state=$(snapshot 60) || {
+    printf 'Could not load the pull requests of %s.\n' "$repo" >&2
+    return 1
+  }
+  for pr; do
+    IFS=$'\t' read -r _ head_sha < <(pr_branch_and_head "$pr" <<<"$state") || {
+      printf 'PR #%s is not open.\n' "$pr" >&2
+      return 1
+    }
+    rows+="$pr"$'\t'"$head_sha"$'\t'"$user_skip_reason"$'\n'
+  done
+  record_skipped_heads < <(printf '%s' "$rows")
+}
+
+# Takes back the user's skips; heads CodeRabbit refused stay skipped.
+unskip_prs() {
+  local lock_fd temporary
+  [[ -f $skipped_heads_file ]] || return 0
+  exec {lock_fd}>"$queue_order_file.lock"
+  flock -x "$lock_fd"
+  temporary=$(mktemp "$skipped_heads_file.XXXXXX")
+  awk -F '\t' -v numbers=" $* " -v reason="$user_skip_reason" '
+    !($3 == reason && index(numbers, " " $1 " "))
+  ' "$skipped_heads_file" >"$temporary"
+  mv -- "$temporary" "$skipped_heads_file"
+  exec {lock_fd}>&-
+}
+
 # Leaves a head CodeRabbit refuses to review out of the queue until a new push.
 skip_head() {
   local pr=$1 head_sha=$2 title=$3 reason=$4
   reason=${reason%.}
-  printf '%s\t%s\t%s\n' "$pr" "$head_sha" "$reason" >>"$skipped_heads_file"
+  record_skipped_heads < <(printf '%s\t%s\t%s\n' "$pr" "$head_sha" "$reason")
   printf 'Skipping PR #%s: %s. Continuing with the queue.\n' "$pr" "$reason"
   desktop_notify 'CodeRabbit review skipped' "PR #$pr: $title"$'\n'"$reason"
 }

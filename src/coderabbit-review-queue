@@ -36,6 +36,7 @@ ignore_drafts_file=''
 wait_for_other_bots_file=''
 other_review_threads_file=''
 skipped_heads_file=''
+user_skip_reason='Skipped by you'
 excluded_branches_file=''
 excluded_authors_file=''
 excluded_titles_file=''
@@ -137,7 +138,7 @@ main() {
   local task_branch=''
   local task_head=''
   local move_target='' move_if_running=0 sync_host='' sync_direction=''
-  local -a queue_order=() pin_prs=()
+  local -a queue_order=() pin_prs=() skip_numbers=()
   local pin=''
   local web_port='' rename_target=''
 
@@ -253,6 +254,18 @@ main() {
           shift
         done
         ;;
+      --skip|--unskip)
+        [[ ${2:-} =~ ^[0-9]+$ ]] || {
+          printf '%s requires at least one PR number.\n' "$1" >&2
+          return 2
+        }
+        action=${1#--}
+        shift
+        while (( $# > 0 )) && [[ $1 =~ ^[0-9]+$ ]]; do
+          skip_numbers+=("$1")
+          shift
+        done
+        ;;
       --pin)
         (( $# >= 3 )) && [[ $2 =~ ^(top|bottom|none)$ && $3 =~ ^[0-9]+$ ]] || {
           printf '%s\n' '--pin requires top, bottom, or none, and at least one PR number.' >&2
@@ -315,6 +328,7 @@ main() {
     status | cached-status | monitor-info | stop-monitor | export-state) forward_args=("--$action") ;;
     set-order) forward_args=(--set-order "${queue_order[@]}") ;;
     pin) forward_args=(--pin "$pin" "${pin_prs[@]}") ;;
+    skip | unskip) forward_args=("--$action" "${skip_numbers[@]}") ;;
     check-quota-now) forward_args=(--check-quota-now) ;;
     cancel-quota-check) forward_args=(--cancel-quota-check) ;;
   esac
@@ -336,6 +350,8 @@ main() {
     push-settings) push_monitor_settings; return ;;
     set-order) set_queue_order "${queue_order[@]}"; return ;;
     pin) set_queue_pin "$pin" "${pin_prs[@]}"; return ;;
+    skip) skip_prs "${skip_numbers[@]}"; return ;;
+    unskip) unskip_prs "${skip_numbers[@]}"; return ;;
     check-quota-now) mkdir -p "$state_root" && : >"$check_quota_now_file"; return ;;
     # An empty file asks the monitor to stop waiting for CodeRabbit's answer.
     cancel-quota-check) mkdir -p "$state_root" && : >"$quota_check_cancelled_file"; return ;;

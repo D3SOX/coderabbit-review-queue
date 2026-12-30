@@ -524,7 +524,7 @@ class QueueWindow(SettingsMixin, StatusMixin, MonitorHostMixin, RepoIconsMixin, 
         self.queue.setSelectionMode(QTreeWidget.ExtendedSelection)
         self.queue.setToolTip(
             "Select multiple PRs with Ctrl-click or Shift-click to move them together. "
-            "Right-click to pin them to the top or bottom."
+            "Right-click to pin, skip, or open them."
         )
         # Status and estimate follow the title instead of sitting at the far
         # right; the cap keeps a very long title from pushing them out of view.
@@ -554,6 +554,8 @@ class QueueWindow(SettingsMixin, StatusMixin, MonitorHostMixin, RepoIconsMixin, 
         self.tasks.itemDoubleClicked.connect(
             lambda item, _column: self.open_pr_number(item.data(0, Qt.UserRole))
         )
+        self.tasks.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.tasks.customContextMenuRequested.connect(self.show_finished_menu)
         self.pr_image_tooltips = PrImageTooltips(self.selected_repo, [self.queue, self.tasks], self)
 
         self.up_button = QPushButton(QIcon.fromTheme("go-up"), "Move up")
@@ -569,7 +571,13 @@ class QueueWindow(SettingsMixin, StatusMixin, MonitorHostMixin, RepoIconsMixin, 
         self.top_button.clicked.connect(lambda: self.move_selected(-1, to_edge=True))
         self.bottom_button.clicked.connect(lambda: self.move_selected(1, to_edge=True))
 
+        self.skipped_button = QPushButton(QIcon.fromTheme("media-skip-forward"), "")
+        self.skipped_button.setToolTip("PRs you skipped until their next push. Choose one to put it back.")
+        self.skipped_button.setMenu(QMenu(self.skipped_button))
+        self.skipped_button.hide()
+
         queue_buttons = QHBoxLayout()
+        queue_buttons.addWidget(self.skipped_button)
         queue_buttons.addStretch()
         queue_buttons.addWidget(self.top_button)
         queue_buttons.addWidget(self.up_button)
@@ -1002,6 +1010,7 @@ class QueueWindow(SettingsMixin, StatusMixin, MonitorHostMixin, RepoIconsMixin, 
             self.status_loading_repo = repo
             self.queue.clear()
             self.tasks.clear()
+            self.show_skipped([])
             self.active_reviews = []
             self.agent_tasks = {}
             self.finished_review_numbers = set()

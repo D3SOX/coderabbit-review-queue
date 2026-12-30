@@ -10,7 +10,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QDate, QDateTime, QItemSelectionModel, QLocale, QPoint, QProcess, Qt
 from PySide6.QtGui import QIcon
-from PySide6.QtWidgets import QMenu, QMessageBox, QTreeWidget, QTreeWidgetItem
+from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QTreeWidget, QTreeWidgetItem
 
 from queue_gui_common import (
     RUNTIME_ROOT, SCRIPT, STATE_ROOT, compact_duration, file_signature, live_review_number,
@@ -649,6 +649,7 @@ class StatusMixin:
             current_item.data(0, Qt.UserRole) if current_item is not None else None
         )
         queued: list[tuple[str, str]] = []
+        skipped: list[tuple[str, str]] = []
         active: list[tuple[str, str]] = []
         finished_numbers: set[str] = set()
         approved_numbers: set[str] = set()
@@ -664,6 +665,8 @@ class StatusMixin:
                     number, _, epoch = value.partition("=")
                     if epoch.isdigit():
                         opened[number] = int(epoch)
+            elif line == "Skipped PRs:":
+                section = "skipped"
             elif line == "Active reviews:":
                 section = "active"
             elif line == "Queued PRs:":
@@ -684,6 +687,9 @@ class StatusMixin:
                 finished_numbers.add(current_finished_number)
             elif section == "finished" and line == "    Result: Approved":
                 approved_numbers.add(current_finished_number)
+            elif section == "skipped" and line.startswith("  #"):
+                number, _, title = line.strip().partition(" ")
+                skipped.append((number.removeprefix("#"), title))
             elif section in {"active", "queue"} and line.startswith("  #"):
                 number, _, title = line.strip().partition(" ")
                 number = number.removeprefix("#")
@@ -713,6 +719,7 @@ class StatusMixin:
             queued = [(number, titles[number]) for number in fill_slots(numbers, saved)]
             queued.sort(key=lambda row: pin_rank(pins.get(row[0])))
 
+        self.show_skipped(skipped)
         self.active_reviews = active
         self.approved_review_numbers = approved_numbers
         live_number = live_review_number(self.monitor_activity)
@@ -1002,10 +1009,10 @@ class StatusMixin:
     def show_queue_menu(self, position: QPoint) -> None:
         if self.queue.itemAt(position) is None:
             return
-        # The right click already selected the row under the pointer.
-        pins = {item.data(0, PIN_ROLE) or "" for item in self.queue.selectedItems()}
-        menu = QMenu(self.queue)
-        menu.setAttribute(Qt.WA_DeleteOnClose)
+        selected = self.queue.selectedItems()
+        pins = {item.data(0, PIN_ROLE) or "" for item in selected}
+        menu = self.pr_menu(self.queue)
+        menu.addSeparator()
         for pin, icon, label in (
             ("top", "go-top", "Pin to top"),
             ("bottom", "go-bottom", "Pin to bottom"),
@@ -1014,7 +1021,71 @@ class StatusMixin:
             action = menu.addAction(QIcon.fromTheme(icon), label)
             action.setEnabled(bool(pins - {pin}))
             action.triggered.connect(lambda _checked=False, pin=pin: self.pin_selected(pin))
+        menu.addSeparator()
+        skip = menu.addAction(QIcon.fromTheme("media-skip-forward"), "Skip until next push")
+        skip.setEnabled(bool(selected) and all(
+            item.data(0, Qt.UserRole + 1) in MOVABLE_STATUSES for item in selected))
+        skip.triggered.connect(self.skip_selected)
         menu.popup(self.queue.viewport().mapToGlobal(position))
+
+    def show_finished_menu(self, position: QPoint) -> None:
+        if self.tasks.itemAt(position) is not None:
+            self.pr_menu(self.tasks).popup(self.tasks.viewport().mapToGlobal(position))
+
+    def pr_menu(self, tree: QTreeWidget) -> QMenu:
+        """A menu for the selected PRs. A right click selects the row under it."""
+        repo = self.selected_repo()
+        selected = sorted(tree.selectedItems(), key=tree.indexOfTopLevelItem)
+        numbers = [item.data(0, Qt.UserRole) for item in selected]
+        menu = QMenu(tree)
+        menu.setAttribute(Qt.WA_DeleteOnClose)
+        menu.addAction(QIcon.fromTheme("internet-services"), "Open on GitHub").triggered.connect(
+            lambda: [self.open_pr_number(number) for number in numbers])
+        links = "\n".join(f"https://github.com/{repo}/pull/{number}" for number in numbers)
+        menu.addAction(
+            QIcon.fromTheme("edit-copy"), "Copy links" if len(numbers) > 1 else "Copy link"
+        ).triggered.connect(lambda: QApplication.clipboard().setText(links))
+        return menu
+
+    def skip_selected(self) -> None:
+        numbers = [item.data(0, Qt.UserRole) for item in self.queue.selectedItems()]
+        if numbers:
+            self.change_skips("--skip", numbers)
+
+    def change_skips(self, action: str, numbers: list[str]) -> None:
+        """Skip PRs or put them back; the status shows the result."""
+        repo = self.selected_repo()
+        if not repo:
+            return
+        what = f"#{numbers[0]}" if len(numbers) == 1 else f"{len(numbers)} PRs"
+        self.statusBar().showMessage(
+            f"Skipping {what} until the next push…" if action == "--skip"
+            else f"Putting {what} back into the queue…"
+        )
+        process = QProcess(self)
+
+        def finished(exit_code: int) -> None:
+            error = bytes(process.readAllStandardError()).decode(errors="replace").strip()
+            process.deleteLater()
+            if exit_code != 0:
+                self.statusBar().clearMessage()
+                QMessageBox.warning(self, "Could not change the queue", error or "Unknown error")
+            elif repo == self.selected_repo():
+                self.refresh(manual=True)
+
+        process.finished.connect(finished)
+        process.start(SCRIPT, ["--repo", repo, action, *numbers])
+
+    def show_skipped(self, skipped: list[tuple[str, str]]) -> None:
+        """List the PRs the user skipped in a button that is hidden without any."""
+        menu = self.skipped_button.menu()
+        menu.clear()
+        for number, title in skipped:
+            label = f"Put back #{number} {title}".replace("&", "&&")
+            menu.addAction(QIcon.fromTheme("edit-undo"), label).triggered.connect(
+                lambda _checked=False, number=number: self.change_skips("--unskip", [number]))
+        self.skipped_button.setText(f"Skipped ({len(skipped)})")
+        self.skipped_button.setVisible(bool(skipped))
 
     def pin_selected(self, pin: str) -> None:
         """Pin the selected PRs to the "top" or "bottom"; "" unpins them."""

@@ -21,6 +21,9 @@ requests.
 - Pins PRs to the top or bottom of the queue: right-click one or more rows in the
   queue table. A pinned PR keeps its end of the queue when other PRs arrive or
   it returns with new commits, until you choose **Unpin** or it closes.
+- Leaves a PR out of the queue until its next push: choose **Skip until next
+  push** in the same menu. The **Skipped** button below the table lists these
+  PRs and puts them back.
 - Uses CodeRabbit's quota response to time the next request, rechecks before
   posting, and guards against duplicate `@coderabbitai review` comments.
   Once CodeRabbit accepts a review, the next PR is checked right away, so plans

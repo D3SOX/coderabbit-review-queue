@@ -9,7 +9,7 @@ monitor_setting_suffixes=(
 # Queue progress that moves with the monitor.
 monitor_runtime_suffixes=(
   order.txt pins.tsv quota-expiry.txt requeued-heads.tsv review-completion.tsv
-  review-history.tsv review-requests.tsv
+  review-history.tsv review-requests.tsv skipped-heads.tsv
 )
 # Files the GUI mirrors from a remote monitor to show its live state.
 monitor_mirror_suffixes=(
@@ -150,9 +150,9 @@ import_monitor_state() {
       continue
     fi
     file="$state_root/$repo_key-$name"
-    # The monitor rewrites the queue order and pins under this lock.
+    # The monitor changes these under this lock.
     lock_fd=''
-    if [[ $name == order.txt || $name == pins.tsv ]]; then
+    if [[ $name =~ ^(order\.txt|pins\.tsv|skipped-heads\.tsv)$ ]]; then
       exec {lock_fd}>"$queue_order_file.lock"
       flock -x "$lock_fd"
     fi

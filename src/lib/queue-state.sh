@@ -543,7 +543,20 @@ eligible_state() {
   '
 }
 
-# The status, or a reply remembered in skipped-heads.tsv, belongs to the
+# Prints "PR<TAB>title" of the unreviewed heads the user skipped.
+user_skipped_rows() {
+  [[ -s $skipped_heads_file ]] || return 0
+  eligible_state | jq -r -L "$script_dir/lib" --rawfile skipped "$skipped_heads_file" --arg reason "$user_skip_reason" '
+    include "coderabbit-checks";
+    ($skipped | split("\n") | map(split("\t") | select(.[2] == $reason) | .[0] + " " + .[1])) as $heads
+    | .data.repository.pullRequests.nodes[]
+    | select("\(.number) \(.headRefOid)" | IN($heads[]))
+    | select(head_reviewed | not)
+    | [.number, .title] | @tsv
+  '
+}
+
+# The status, or a reply or a user's skip in skipped-heads.tsv, belongs to the
 # current head. A new head can be queued again.
 without_final_skips() {
   local skipped=''

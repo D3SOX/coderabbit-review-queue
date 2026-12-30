@@ -3,7 +3,7 @@
 show_status() {
   local snapshot_max_age=${1:-10}
   local state expiry now row pr branch_name head_sha title count task_progress key
-  local completed_pr completed_head completed_title result
+  local completed_pr completed_head completed_title result rows
   local finished=''
   local -a active=()
   local -a approved=()
@@ -35,6 +35,14 @@ show_status() {
   ' <<<"$state")"
   if [[ -s $queue_pins_file ]]; then
     printf 'Pinned PRs: %s\n' "$(awk -F '\t' '{ printf "%s%s=%s", sep, $1, $2; sep = " " }' "$queue_pins_file")"
+  fi
+
+  rows=$(user_skipped_rows <<<"$state")
+  if [[ -n $rows ]]; then
+    printf 'Skipped PRs:\n'
+    while IFS=$'\t' read -r pr title; do
+      printf '  #%s %s\n' "$pr" "$title"
+    done <<<"$rows"
   fi
 
   while IFS=$'\t' read -r pr title; do
