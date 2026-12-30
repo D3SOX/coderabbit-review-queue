@@ -29,7 +29,8 @@ requests.
   Once CodeRabbit accepts a review, the next PR is checked right away, so plans
   with more reviews can run several at once.
   PR heads that CodeRabbit refuses to review, such as oversized PRs, are
-  skipped rather than blocking the queue.
+  skipped rather than blocking the queue. A PR whose review is still running
+  45 minutes after it started counts as hung and returns to the queue.
 - Can wait for other review bots, per repository. A PR then waits while a bot's
   check run is still running on its head or on a commit pushed before it
   (for up to an hour after the check started), while Codex has not finished

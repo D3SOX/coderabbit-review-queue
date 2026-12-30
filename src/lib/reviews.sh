@@ -535,7 +535,7 @@ wait_for_review_completion() {
   local head_sha=$3
   local title=$4
   local attempt statuses result reviews comments failure_reason approved feedback
-  local skipped_polls=0 snapshot_state
+  local skipped_polls=0 snapshot_state started_at hung
 
   for ((attempt = 1; ; attempt++)); do
     poll_github_quota "$attempt"
@@ -549,7 +549,7 @@ wait_for_review_completion() {
       return 5
     fi
     statuses=$(coderabbit_commit_statuses "$head_sha" "$triggered_at")
-    result=$(
+    IFS=$'\t' read -r started_at result < <(
       jq -r -L "$script_dir/lib" --arg since "$triggered_at" '
         include "coderabbit-checks";
         [
@@ -561,16 +561,22 @@ wait_for_review_completion() {
         ]
         | sort_by(.created_at)
         | last // null
-        | if .description == "Review completed" then "completed"
+        | [.created_at // $since, (if .description == "Review completed" then "completed"
           elif .description == "Review rate limited" then "limited"
           elif ((.description // "") | final_skip) then .description
           # Legacy statuses say only "Review failed", even with state success.
           elif ((.description // "") | startswith("Review failed")) then .description
           elif .description == "Review skipped" then .description
           else "waiting"
-          end
+          end)] | @tsv
       ' <<<"$statuses"
     )
+    hung=0
+    # Without a result, the request failed and says nothing about the review.
+    if [[ -n $result ]] &&
+      (( $(date -u +%s) - $(date -u -d "$started_at" +%s) >= review_hang_seconds )); then
+      hung=1
+    fi
     # A check run that ends without a reason (neutral, skipped) can still be
     # superseded by the real run. Treat it as final once it persists.
     if [[ $result == 'Review skipped' ]]; then
@@ -590,7 +596,8 @@ wait_for_review_completion() {
       printf 'CodeRabbit did not complete PR #%s: %s. Rechecking the queue.\n' "$pr" "${result%.}"
       return 4
     fi
-    if [[ $result == completed ]]; then
+    # The check of a published review can stay in progress.
+    if [[ $result == completed ]] || (( hung )); then
       reviews=$(github_get --slurp "repos/$repo/pulls/$pr/reviews?per_page=100")
       comments=$(github_get --slurp "repos/$repo/issues/$pr/comments?per_page=100")
       if jq -s -e -L "$script_dir/lib" \
@@ -689,9 +696,9 @@ wait_for_review_completion() {
       printf 'CodeRabbit has not finished PR #%s after ten minutes; continuing to wait.\n' \
         "$pr" >&2
     fi
-    if (( attempt >= completion_timeout_attempts )); then
-      printf 'CodeRabbit has not finished PR #%s after two hours; rechecking the queue.\n' \
-        "$pr" >&2
+    if (( hung )); then
+      printf 'CodeRabbit has not finished PR #%s %s minutes after starting; rechecking the queue.\n' \
+        "$pr" "$((review_hang_seconds / 60))" >&2
       return 4
     fi
     sleep "$github_poll_interval"
@@ -707,7 +714,6 @@ watch_review_completion() {
   # Several reviews may run at once; poll less often to spare GitHub quota.
   github_poll_interval=15
   completion_delay_notice_attempts=40
-  completion_timeout_attempts=480
   review_skipped_polls=8
   wait_for_review_completion "$pr" "$triggered_at" "$head_sha" "$title" || status=$?
   case $status in

@@ -50,6 +50,31 @@ def coderabbit_check_context:
       }
   else . end;
 
+# CodeRabbit is reviewing the PR's head. A review can hang: its check or summary
+# then says so forever, so neither counts once it is $hang_seconds old. A check
+# without a start time has not started yet. Run on eligible_state's converted
+# check contexts.
+def review_running($hang_seconds):
+  def recent: . == null or now - fromdateiso8601 < $hang_seconds;
+  any(
+    .comments.nodes[]?;
+    (.author.login // "") == "coderabbitai"
+    and (.body | contains(
+      "Currently processing new changes in this PR. This may take a few minutes, please wait"
+    ))
+    and (.updatedAt | recent)
+  )
+  or any(
+    .commits.nodes[0].commit.statusCheckRollup.contexts.nodes[]?;
+    (.context // "") == "CodeRabbit"
+    and (.creator.login // "") == "coderabbitai"
+    and (
+      (.state // "") == "PENDING"
+      or ((.description // "") | test("review (in progress|processing)"; "i"))
+    )
+    and (.createdAt | recent)
+  );
+
 # CodeRabbit finished reviewing the PR's head. A review without new findings
 # leaves no review on the head, only a completed status or a summary whose last
 # reviewed range ends at it. Run on eligible_state's converted check contexts.

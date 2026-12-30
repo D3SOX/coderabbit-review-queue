@@ -570,9 +570,13 @@ codex_session_state old-session
         self.assertEqual(result.stdout.strip(), 'running')
 
     def run_shell(self, body, data=None):
+        # Fixtures have fixed dates, so reviews never hang unless a test sets
+        # the real limit again.
+        setup = ('source "$1"\nreal_hang_seconds=$review_hang_seconds review_hang_seconds=9999999999\n'
+                 'configure_repo example/repo\n')
         with tempfile.TemporaryDirectory() as state:
             return subprocess.run(
-                ['bash', '-c', 'source "$1"\nconfigure_repo example/repo\n' + body,
+                ['bash', '-c', setup + body,
                  'test', str(SCRIPT)],
                 input=json.dumps(data) if data is not None else '',
                 text=True, capture_output=True, timeout=5,
@@ -1035,6 +1039,82 @@ defer_recent_review_request 2524 head Title || echo 'not deferred'
         self.assertEqual(self.rows('stale_rows', [pr]), [])
         self.assertEqual(self.rows('reviewed_rows', [pr]), [])
         self.assertEqual(self.rows('state=$(cat); active_review_rows "$state"', [pr]), [1])
+
+    def running_review(self, minutes, comments=()):
+        def at(age):
+            return (datetime.now(timezone.utc) - timedelta(minutes=age)).strftime('%Y-%m-%dT%H:%M:%SZ')
+        pr = self.pr(4865)
+        pr['title'] = 'Headphone buttons'
+        if minutes is not None:
+            pr['commits']['nodes'][0]['commit']['statusCheckRollup']['contexts']['nodes'] = [{
+                'name': 'CodeRabbit', 'status': 'IN_PROGRESS', 'conclusion': None,
+                'checkSuite': {'app': {'slug': 'coderabbitai'}}, 'startedAt': at(minutes)}]
+        pr['comments']['nodes'] = [{'author': {'login': 'coderabbitai'}, 'body': body, 'updatedAt': at(age)}
+                                   for age, body in comments]
+        return pr
+
+    def test_hung_review_returns_to_the_queue(self):
+        # OpenTubeX#4865: a refused review left the check in progress forever,
+        # so the PR never returned to the queue.
+        processing = ('Currently processing new changes in this PR. This may take a few minutes, '
+                      'please wait...')
+        refusal = ('`@D3SOX` have exceeded the limit for the number of chat messages per hour. Please '
+                   'wait **5 minutes and 4 seconds** before sending another message.')
+        real_limit = 'review_hang_seconds=$real_hang_seconds'
+        for name, pr, hung in [
+            ('slow review', self.running_review(40), False),
+            ('hung review', self.running_review(50), True),
+            ('summary of a slow review', self.running_review(None, [(40, processing)]), False),
+            ('summary of a hung review', self.running_review(None, [(50, processing)]), True),
+            ('hung review with a refused message', self.running_review(50, [(45, refusal)]), True),
+        ]:
+            with self.subTest(name):
+                self.assertEqual(self.rows('stale_rows', [pr], real_limit), [4865] if hung else [])
+                self.assertEqual(self.rows('active_review_rows "$(cat)"', [pr], real_limit),
+                                 [] if hung else [4865])
+
+    def test_watcher_gives_up_on_a_hung_review(self):
+        now = datetime.now(timezone.utc)
+        def at(age):
+            return (now - timedelta(minutes=age)).strftime('%Y-%m-%dT%H:%M:%SZ')
+        for name, started, published, fails, expected in [
+            ('slow review', [40], False, False, 97),
+            ('hung review', [50], False, False, 4),
+            ('restarted by CodeRabbit', [50, 35], False, False, 97),
+            ('published, but its check never ended', [50], True, False, 0),
+            ('no check since the request', [], False, False, 4),
+            ('failed request', [50], False, True, 97),
+        ]:
+            with self.subTest(name):
+                fixture = {
+                    'checks': {'check_runs': [{'name': 'CodeRabbit', 'app': {'slug': 'coderabbitai'},
+                        'status': 'in_progress', 'started_at': at(age)} for age in started]},
+                    'reviews': [[{'user': {'login': 'coderabbitai[bot]'}, 'commit_id': 'head',
+                        'submitted_at': at(42), 'state': 'COMMENTED', 'body': 'Findings'}]
+                        if published else []],
+                }
+                result = self.run_shell(rf'''
+review_hang_seconds=$real_hang_seconds
+fixture=$(cat)
+poll_github_quota() {{ :; }}
+desktop_notify() {{ :; }}
+snapshot() {{ return 1; }}
+gh() {{
+  case "$*" in
+    *'/status') {'return 1' if fails else """echo '{"statuses":[]}'"""} ;;
+    *'/check-runs'*) {'return 1' if fails else "jq -c .checks <<<\"$fixture\""} ;;
+    *'/reviews?'*) jq -c .reviews <<<"$fixture" ;;
+    *'/comments?'*) echo '[[]]' ;;
+    *) return 99 ;;
+  esac
+}}
+sleep() {{ exit 97; }}
+# Like the monitor's watcher, which runs without errexit.
+status=0
+wait_for_review_completion 4865 {at(51)} head Title || status=$?
+exit "$status"
+''', fixture)
+                self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
 
     def test_waiting_for_other_bots_holds_prs_until_they_are_done(self):
         now = datetime.now(timezone.utc)

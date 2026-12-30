@@ -580,7 +580,8 @@ without_final_skips() {
 }
 
 stale_rows() {
-  eligible_state | without_final_skips | jq -r -L "$script_dir/lib" '
+  eligible_state | without_final_skips | jq -r -L "$script_dir/lib" \
+    --argjson hang_seconds "$review_hang_seconds" '
     include "coderabbit-limits";
     include "coderabbit-checks";
     def latest_rate_limit:
@@ -599,34 +600,7 @@ stale_rows() {
     .data.repository.pullRequests.nodes
     | map(
         select(head_reviewed | not)
-        | select(
-            any(
-              .comments.nodes[]?;
-              (.author.login // "") == "coderabbitai"
-              and (
-                .body
-                | contains(
-                    "Currently processing new changes in this PR. This may take a few minutes, please wait"
-                  )
-              )
-            )
-            | not
-          )
-        | select(
-            any(
-              .commits.nodes[0].commit.statusCheckRollup.contexts.nodes[]?;
-              (.context // "") == "CodeRabbit"
-              and (.creator.login // "") == "coderabbitai"
-              and (
-                (.state // "") == "PENDING"
-                or (
-                  (.description // "")
-                  | test("review (in progress|processing)"; "i")
-                )
-              )
-            )
-            | not
-          )
+        | select(review_running($hang_seconds) | not)
         | (latest_rate_limit) as $rate_limit
         | . + {
             queueLimitAt: ($rate_limit.updatedAt // ""),
@@ -880,7 +854,7 @@ active_review_rows() {
     seen[$pr]=1
     printf '%s\t%s\n' "$pr" "$title"
   done < <(
-    jq -r -L "$script_dir/lib" '
+    jq -r -L "$script_dir/lib" --argjson hang_seconds "$review_hang_seconds" '
       include "coderabbit-limits";
       include "coderabbit-checks";
       def is_rate_limited:
@@ -892,32 +866,8 @@ active_review_rows() {
         )
         or current_rate_limit_reply != null;
 
-      def is_reviewing:
-        any(
-          .comments.nodes[]?;
-          (.author.login // "") == "coderabbitai"
-          and (
-            .body
-            | contains(
-                "Currently processing new changes in this PR. This may take a few minutes, please wait"
-              )
-          )
-        )
-        or any(
-          .commits.nodes[0].commit.statusCheckRollup.contexts.nodes[]?;
-          (.context // "") == "CodeRabbit"
-          and (.creator.login // "") == "coderabbitai"
-          and (
-            (.state // "") == "PENDING"
-            or (
-              (.description // "")
-              | test("review (in progress|processing)"; "i")
-            )
-          )
-        );
-
       .data.repository.pullRequests.nodes[]
-      | select(is_reviewing and (is_rate_limited | not) and (head_reviewed | not))
+      | select(review_running($hang_seconds) and (is_rate_limited | not) and (head_reviewed | not))
       | [.number, .title, .headRefOid]
       | @tsv
     ' <<<"$state"

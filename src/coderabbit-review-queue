@@ -77,7 +77,10 @@ github_poll_interval=5
 queue_comment_footer='<sub>🤖 Posted automatically by [coderabbit-review-queue](https://github.com/D3SOX/coderabbit-review-queue)</sub>'
 acceptance_response_attempts=36
 completion_delay_notice_attempts=120
-completion_timeout_attempts=1440
+# A review counts as hung this long after its check started. The slowest of
+# about 1,900 reviews, on PRs with up to 150 files, took 29 minutes. CodeRabbit
+# restarts most stalled reviews itself with a new check, within 18 minutes.
+review_hang_seconds=2700
 review_skipped_polls=24
 # How long a review on a replaced head gets to be cancelled.
 replaced_review_settle_seconds=120
