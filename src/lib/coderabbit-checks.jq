@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 include "coderabbit-limits";
+include "review-feedback";
 
 # A skip that another request for the same head cannot change. A new head
 # can be queued again.
@@ -75,12 +76,51 @@ def review_running($hang_seconds):
     and (.createdAt | recent)
   );
 
-# CodeRabbit finished reviewing the PR's head. A review without new findings
-# leaves no review on the head, only a completed status or a summary whose last
-# reviewed range ends at it. Run on eligible_state's converted check contexts.
+# CodeRabbit withholds its approval until a full review completes, because an
+# earlier review did not finish its checks. Its summary, usually the PR's first
+# comment, says so until then. Normal reviews do not clear it.
+def full_review_notice:
+  any(
+    (.firstComments.nodes[]?, .comments.nodes[]?);
+    (.author.login // "") == "coderabbitai"
+    and (.body | split("<!-- approval_notice_start -->")[1] // ""
+      | split("<!-- approval_notice_end -->")[0] // ""
+      | contains("@coderabbitai full review"))
+  );
+
+# The reviewed head needs a full review before CodeRabbit approves it. Findings
+# on the head usually bring a push that needs a review anyway, so they wait for
+# one, or for CodeRabbit to refuse an approval after them. One full review per
+# head: another would not clear a notice that the first one left.
+def full_review_due:
+  . as $pr
+  | [.reviews.nodes[]?
+      | select((.author.login // "") == "coderabbitai" and (.commit.oid // "") == $pr.headRefOid)]
+    as $reviews
+  | ([$reviews[] | select(.state != "DISMISSED" and ((.body // "") | test("\\S"))) | .submittedAt // ""]
+      | max) as $findings_at
+  | ([.comments.nodes[]?
+      | select((.author.login // "") != "coderabbitai" and (.body | requested_review) == "full review")
+      | .createdAt] | max) as $requested_at
+  | full_review_notice
+    and (any($reviews[]; .state == "APPROVED") | not)
+    and ($findings_at == null or any(.comments.nodes[]?;
+      (.author.login // "") == "coderabbitai"
+      and (.createdAt // "") > $findings_at
+      and (.body | test("Approval (is still )?withheld.*full review"; "i"))))
+    and ($requested_at == null or (any(.commits.nodes[0].commit.statusCheckRollup.contexts.nodes[]?;
+      (.context // "") == "CodeRabbit"
+      and (.creator.login // "") == "coderabbitai"
+      and (.description // "") == "Review completed"
+      and (.createdAt // "") >= $requested_at) | not));
+
+# CodeRabbit finished reviewing the PR's head and does not ask for a full review
+# of it. A review without new findings leaves no review on the head, only a
+# completed status or a summary whose last reviewed range ends at it. Run on
+# eligible_state's converted check contexts.
 def head_reviewed:
   . as $pr
-  | any(
+  | (full_review_due | not) and (any(
       .reviews.nodes[]?;
       (.author.login // "") == "coderabbitai"
       and (.commit.oid // "") == $pr.headRefOid
@@ -109,4 +149,4 @@ def head_reviewed:
       # While a review runs, the summary already names the range it reviews.
       and (.body | contains("Currently processing new changes in this PR") | not)
       and (.body | (rate_limit_reply or file_limit_summary) | not)
-    );
+    ));

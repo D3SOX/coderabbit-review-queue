@@ -18,6 +18,7 @@ show_status() {
   local -A unresolved_prs=()
   local -A finished_prs=()
   local -A queued_prs=()
+  local command
   local -A check_summaries=()
 
   status_quota_available || return $?
@@ -25,8 +26,8 @@ show_status() {
   _claude_agents_json=''
   load_stale_rows "$state"
   for row in "${queue_rows[@]}"; do
-    IFS=$'\t' read -r pr _ <<<"$row"
-    queued_prs[$pr]=1
+    IFS=$'\t' read -r pr _ _ _ _ _ command <<<"$row"
+    queued_prs[$pr]=${command:-review}
   done
   while IFS=$'\t' read -r pr row; do
     check_summaries[$pr]=$row
@@ -109,12 +110,13 @@ show_status() {
     with_task+=("$pr:$head_sha"$'\t''Reviewed; no open feedback'$'\t'"$title")
   done
 
-  # The review finished, but the snapshot does not show it yet.
+  # The review finished, but the snapshot does not show it yet. A head queued
+  # for a full review shows it: CodeRabbit asked for that in its result.
   if [[ -s $review_completion_file ]]; then
     IFS=$'\t' read -r completed_pr completed_head completed_title \
       <"$review_completion_file"
     if [[ $completed_pr =~ ^[0-9]+$ ]] && \
-      [[ -z ${finished_prs[$completed_pr]:-} ]] && \
+      [[ -z ${finished_prs[$completed_pr]:-} && ${queued_prs[$completed_pr]:-} != 'full review' ]] && \
       branch_name=$(jq -er --argjson pr "$completed_pr" --arg head "$completed_head" '
         .data.repository.pullRequests.nodes[]
         | select(.number == $pr and .headRefOid == $head) | .headRefName

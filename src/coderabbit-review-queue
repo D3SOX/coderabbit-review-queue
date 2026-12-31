@@ -89,8 +89,11 @@ sound_path_override=''
 sound_path_overridden=0
 sound_volume_override=''
 empty_announced=0
+# Per "PR:head": the review that finished, the watcher of the running one, and
+# what the queue last requested ("review" or "full review").
 declare -A completed_review_heads=()
 declare -A review_watchers=()
+declare -A review_commands=()
 declare -A agent_progress_cache=()
 deferred_review_count=0
 stale=()
@@ -534,7 +537,8 @@ while true; do
   fi
 
   row=${stale[0]}
-  IFS=$'\t' read -r pr _updated_at branch_name head_sha title _limit_at <<<"$row"
+  IFS=$'\t' read -r pr _updated_at branch_name head_sha title _limit_at command <<<"$row"
+  command=${command:-review}
 
   if defer_recent_review_request "$pr" "$head_sha" "$title"; then
     continue
@@ -545,14 +549,14 @@ while true; do
     [[ $completed_pr != "$pr" ]] || : >"$review_completion_file"
   fi
   write_monitor_state triggering "$pr" "$title"
-  printf 'Triggering PR #%s: %s\n' "$pr" "$title"
+  printf 'Triggering %s of PR #%s: %s\n' "$command" "$pr" "$title"
   desktop_notify \
-    'Triggering CodeRabbit review' \
+    "Triggering CodeRabbit $command" \
     "PR #$pr — $title"
   record_review_request "$pr" "$head_sha" "$(date -u +%s)"
   # Compare later replies with GitHub's clock, not a possibly skewed local one.
   if ! triggered_at=$(gh api -X POST "repos/$repo/issues/$pr/comments" \
-    -f body="@coderabbitai review"$'\n\n'"$queue_comment_footer" --jq .created_at) || [[ -z $triggered_at ]]; then
+    -f body="@coderabbitai $command"$'\n\n'"$queue_comment_footer" --jq .created_at) || [[ -z $triggered_at ]]; then
     printf 'Posting the review request for PR #%s had an uncertain result; retrying safely later.\n' \
       "$pr" >&2
     desktop_notify \
@@ -569,6 +573,7 @@ while true; do
     # as CodeRabbit's quota allows, instead of after this one finishes.
     watch_review_completion "$pr" "$triggered_at" "$head_sha" "$title" &
     review_watchers["$pr:$head_sha"]=$!
+    review_commands["$pr:$head_sha"]=$command
   else
     acceptance_status=$?
     if (( acceptance_status == 2 )); then

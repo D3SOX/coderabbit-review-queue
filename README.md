@@ -31,6 +31,10 @@ requests.
   PR heads that CodeRabbit refuses to review, such as oversized PRs, are
   skipped rather than blocking the queue. A PR whose review is still running
   45 minutes after it started counts as hung and returns to the queue.
+- Requests `@coderabbitai full review` when CodeRabbit withholds its approval
+  until a full review completes. A PR whose review ended that way returns to the
+  queue on its own. With findings on its head, it returns after the next push or
+  once CodeRabbit refuses `@coderabbitai approve`.
 - Can wait for other review bots, per repository. A PR then waits while a bot's
   check run is still running on its head or on a commit pushed before it
   (for up to an hour after the check started), while Codex has not finished

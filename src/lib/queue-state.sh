@@ -83,6 +83,15 @@ query($owner: String!, $name: String!, $endCursor: String) {
             }
           }
         }
+        # CodeRabbit's summary, which a long PR pushes out of the last ones.
+        firstComments: comments(first: 5) {
+          nodes {
+            author {
+              login
+            }
+            body
+          }
+        }
         comments(last: 50) {
           nodes {
             author {
@@ -618,7 +627,8 @@ stale_rows() {
         .headRefName,
         .headRefOid,
         .title,
-        (if .queueLimitAt == "" then "-" else .queueLimitAt end)
+        (if .queueLimitAt == "" then "-" else .queueLimitAt end),
+        (if full_review_notice then "full review" else "review" end)
       ]
     | @tsv
   '
@@ -671,7 +681,7 @@ write_requeued_head() {
 # bots, with held_reasons), and queue_rows (both, in queue order).
 load_stale_rows() {
   local state=$1
-  local row pr head_sha completed_key
+  local row pr head_sha completed_key command
   local -a rows=() candidates=()
 
   deferred_review_count=0
@@ -692,12 +702,14 @@ load_stale_rows() {
 
   while IFS= read -r row; do
     [[ -n $row ]] || continue
-    IFS=$'\t' read -r pr _updated_at _branch_name head_sha _title _limit_at <<<"$row"
+    IFS=$'\t' read -r pr _updated_at _branch_name head_sha _title _limit_at command <<<"$row"
     completed_key="$pr:$head_sha"
-    if [[ -n ${completed_review_heads[$completed_key]+present} ||
-      -n ${review_watchers[$completed_key]+present} ]]; then
-      continue
-    fi
+    [[ -z ${review_watchers[$completed_key]+present} ]] || continue
+    # A head can need a full review after its normal one.
+    case ${completed_review_heads[$completed_key]:-} in
+      'full review') continue ;;
+      review) [[ $command == 'full review' ]] || continue ;;
+    esac
     rows+=("$row")
   done < <(stale_rows <<<"$state")
 
@@ -791,16 +803,8 @@ reap_review_watchers() {
     status=0
     wait "${review_watchers[$key]}" || status=$?
     unset 'review_watchers[$key]'
-    (( status != 0 )) || mark_head_verified "${key%%:*}" "${key#*:}"
+    (( status != 0 )) || completed_review_heads[$key]=${review_commands[$key]:-review}
   done
-}
-
-mark_head_verified() {
-  local pr=$1
-  local head_sha=$2
-  local verified_key="$pr:$head_sha"
-
-  completed_review_heads["$verified_key"]=1
 }
 
 eligible_rows() {
@@ -1171,7 +1175,7 @@ recent_review_request_expiry() {
           | select(
               .user.login != "coderabbitai[bot]"
               and .created_at >= $cutoff
-              and ((.body | without_queue_footer) == "@coderabbitai review")
+              and (.body | requested_review) != null
               and ($resolved and (.body | contains("Posted automatically by [coderabbit-review-queue]")) | not)
             )
       ]

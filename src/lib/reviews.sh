@@ -403,7 +403,7 @@ wait_for_acceptance() {
             and (
               (
                 .created_at >= $since
-                and (.body | contains("Review triggered"))
+                and (.body | test("Review triggered"; "i"))
               )
               or (
                 .updated_at >= $since

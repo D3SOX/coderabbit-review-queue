@@ -1027,6 +1027,108 @@ defer_recent_review_request 2524 head Title || echo 'not deferred'
                 self.assertEqual(self.rows('state=$(cat); active_review_rows "$state"', [pr], request),
                                  expected)
 
+    # CodeRabbit's summary and replies on OpenTubeX#5051.
+    full_review_notice = (
+        '<!-- approval_notice_start -->\n**Automatic approval withheld**\n\nA review of this pull request did '
+        'not finish its final checks, so CodeRabbit does not approve the pull request until a full review '
+        'completes.\n\nPost `@coderabbitai full review` as a new top-level comment to review the whole pull '
+        'request again. A complete full review clears this.\n<!-- approval_notice_end -->\n'
+        'No actionable comments were generated in the recent review.')
+    approval_refusal = ('<dd>\n<br>\n\nApproval withheld: an earlier review did not finish its checks; '
+                        'run a full review\n\n</dd>')
+
+    def full_review_pr(self, comments=(), reviews=(), check_at='2026-12-30T23:18:55Z', notice=None,
+                       description='Review completed'):
+        pr = self.pr(5051, description=description)
+        pr['commits']['nodes'][0]['commit']['statusCheckRollup']['contexts']['nodes'][0]['createdAt'] = check_at
+        pr['firstComments'] = {'nodes': [
+            {'author': {'login': 'coderabbitai'}, 'body': self.full_review_notice if notice is None else notice}]}
+        pr['comments']['nodes'] = [
+            {'author': {'login': login}, 'body': body, 'createdAt': at, 'updatedAt': at}
+            for at, login, body in comments]
+        pr['reviews']['nodes'] = [
+            {'author': {'login': 'coderabbitai'}, 'body': body, 'state': state, 'commit': {'oid': head},
+             'submittedAt': at} for at, state, head, body in reviews]
+        return pr
+
+    def queued_commands(self, pr):
+        result = self.run_shell('stale_rows', {'data': {'repository': {'pullRequests': {'nodes': [pr]}}}})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return [row.split('\t')[-1] for row in result.stdout.splitlines()]
+
+    def test_reviewed_head_returns_for_the_full_review_coderabbit_asks_for(self):
+        request = '> [!NOTE]  \n> 🤖 Claude responding\n\n@coderabbitai full review\n'
+        findings = ('2026-12-30T23:20:00Z', 'CHANGES_REQUESTED', 'head', 'Review comments')
+        refusal = ('2026-12-30T23:31:40Z', 'coderabbitai', self.approval_refusal)
+        for name, due, options in [
+            ('notice', True, {}),
+            ('notice about something else', False,
+             {'notice': '<!-- approval_notice_start -->Withheld: config changed<!-- approval_notice_end -->'
+                        ' Use `@coderabbitai full review` for a full review.'}),
+            ('approved', False, {'reviews': [('2026-12-30T23:20:00Z', 'APPROVED', 'head', '')]}),
+            ('open findings', False, {'reviews': [findings]}),
+            ('findings on an older head', True, {'reviews': [findings[:2] + ('old', 'Review comments')]}),
+            ('refused after the findings', True, {'reviews': [findings], 'comments': [refusal]}),
+            ('full review done', False, {'comments': [('2026-12-30T23:18:28Z', 'human', request)]}),
+            ('full review not started', True, {'comments': [('2026-12-31T07:15:28Z', 'human', request)]}),
+        ]:
+            with self.subTest(name):
+                pr = self.full_review_pr(**options)
+                self.assertEqual(self.queued_commands(pr), ['full review'] if due else [])
+                self.assertEqual(len(self.rows('reviewed_rows', [pr])), 0 if due else 1)
+
+    def test_running_full_review_is_active_and_new_heads_get_one_too(self):
+        findings = [('2026-12-30T23:20:00Z', 'CHANGES_REQUESTED', 'head', 'Review comments')]
+        comments = [('2026-12-30T23:31:40Z', 'coderabbitai', self.approval_refusal),
+                    ('2026-12-31T07:15:28Z', 'human', '@coderabbitai full review')]
+        pr = self.full_review_pr(comments, findings, '2026-12-31T07:15:55Z', description='Review in progress')
+        pr['commits']['nodes'][0]['commit']['statusCheckRollup']['contexts']['nodes'][0]['state'] = 'PENDING'
+        self.assertEqual(self.rows('stale_rows', [pr]), [])
+        self.assertEqual(self.rows('active_review_rows "$(cat)"', [pr]), [5051])
+        for notice, command in [(None, 'full review'), ('', 'review')]:
+            pr = self.full_review_pr(notice=notice, description='')
+            self.assertEqual(self.queued_commands(pr), [command])
+
+    def test_monitor_requests_a_full_review_once_after_the_normal_one(self):
+        result = self.run_shell(r"""
+status_quota_available() { :; }
+claim_monitor() { :; }
+cleanup_monitor() { :; }
+prune_state_files() { :; }
+fixture=$(cat)
+snapshot() { printf '%s\n' "$fixture"; }
+monitor_snapshot() { snapshot; }
+wait_until() { :; }
+sleep() { command sleep 0.05; }
+query_quota() { quota_remaining=1; }
+recent_review_request_expiry() { echo 0; }
+desktop_notify() { :; }
+agent_task_progress() { :; }
+gh() { printf '%s\n' "$*" >>"$state_root/posted"; echo 2026-12-31T07:15:28Z; }
+wait_for_acceptance() { :; }
+wait_for_review_completion() { write_review_completion "$1" "$3" "$4"; }
+wait_on_empty_queue() { cat "$state_root/posted"; exit 0; }
+completed_review_heads[5051:head]=review
+write_review_completion 5051 head Title
+show_status 0
+main --repo example/repo
+""", {'data': {'repository': {'pullRequests': {'nodes': [self.full_review_pr()]}}}})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('Queued PRs:\n  #5051 [pull] example\n', result.stdout)
+        self.assertNotIn('syncing details', result.stdout)
+        self.assertEqual(result.stdout.count('body=@coderabbitai full review\n'), 1, result.stdout)
+        self.assertNotIn('body=@coderabbitai review\n', result.stdout)
+
+    def test_full_review_request_is_guarded_against_duplicates(self):
+        result = self.run_shell(r"""
+gh() {
+  jq -nc --arg body "@coderabbitai full review"$'\n\n'"$queue_comment_footer" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    '[[{user: {login: "D3SOX"}, created_at: $at, updated_at: $at, body: $body}]]'
+}
+(( $(recent_review_request_expiry 1 head) > $(date -u +%s) ))
+""")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_summary_of_a_running_review_shows_the_head_in_review(self):
         # OpenTubeX#3827: while a review runs, the summary already names the
         # range it reviews. The PR was then neither queued, active nor finished.
